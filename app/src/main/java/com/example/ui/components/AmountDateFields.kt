@@ -44,8 +44,11 @@ import com.example.ui.screens.JalaliDatePickerDialog
 private const val AMOUNT_MAX_DIGITS = 15
 
 /** رشتهٔ ورودی را به رقم‌های لاتینِ خالص تبدیل می‌کند (بدون جداکننده). */
-fun amountDigitsOf(raw: String): String =
-    com.example.util.PersianNumberFormatter.toAsciiDigits(raw).filter(Char::isDigit).take(AMOUNT_MAX_DIGITS)
+fun amountDigitsOf(raw: String): String {
+    val value = com.example.util.PersianNumberFormatter.toAsciiDigits(raw.trim()).replace('٬', ',').replace('،', ',')
+    if (!value.matches(Regex("[0-9]+|[0-9]{1,3}(,[0-9]{3})+"))) return ""
+    return value.replace(",", "").takeIf { it.length <= AMOUNT_MAX_DIGITS }.orEmpty()
+}
 
 /** رشتهٔ گروه‌بندی‌شدهٔ فیلد مبلغ را به Long تبدیل می‌کند (۰ در صورت نامعتبر). */
 fun parseGroupedAmount(raw: String): Long = amountDigitsOf(raw).toLongOrNull() ?: 0L
@@ -102,12 +105,18 @@ fun AmountInputField(
             value = value,
             onValueChange = { incoming ->
                 val digits = amountDigitsOf(incoming)
-                onValueChange(groupAmountDigits(digits))
+                onValueChange(if (digits.isNotEmpty()) groupAmountDigits(digits) else incoming)
             },
             label = { Text(label) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = enabled,
+            isError = value.isNotBlank() && amountDigitsOf(value).isEmpty(),
+            supportingText = {
+                if (value.isNotBlank() && amountDigitsOf(value).isEmpty()) {
+                    Text(if (isPersian) "مبلغ را با حداکثر ۱۵ رقم و بدون اعشار وارد کنید" else "Enter a whole amount with up to 15 digits")
+                }
+            },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             trailingIcon = {
                 Text(

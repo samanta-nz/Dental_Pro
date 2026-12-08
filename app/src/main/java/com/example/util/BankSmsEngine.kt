@@ -6,14 +6,18 @@ import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.concurrent.CancellationException
 import java.util.Locale
 
 /**
  * 1. نرمال‌سازی کامل متون، حروف، اعداد و کاراکترهای نامرئی (SmsNormalizer)
  */
 object SmsNormalizer {
+    private val BIDI_MARKS = Regex("""[\u061C\u202A-\u202E\u2066-\u2069\uFEFF]""")
 
     fun toEnglishDigits(text: String): String {
         return text.map { ch ->
@@ -34,6 +38,8 @@ object SmsNormalizer {
             .replace("\u200F", "")
             .replace("\u200C", " ") // ZWNJ
             .replace("\u00A0", " ")
+            .replace("\u202F", " ")
+            .replace(BIDI_MARKS, "")
     }
 
     fun normalizeLineEndings(text: String): String {
@@ -64,7 +70,7 @@ object PasswordSmsFilter {
         "تایید مجوز برداشت", "شناسه تاييد برداشت", "مدت زمان اعتبار تراکنش",
         "جهت انتقال وجه", "با آبونمان", "کد تایید", "رمز پویا", "قبوض",
         "فعالسازی", "اعتبار سنجی", "تایید ورود",
-        "آنلاین شدی", "شارژ شدی"
+        "آنلاین شدی", "شارژ شدی", "ناموفق", "انجام نشد", "لغو شد", "رد شد"
     )
 
     fun isPasswordOrFeeSms(content: String): Boolean {
@@ -75,7 +81,7 @@ object PasswordSmsFilter {
         val hasValidity = normalized.contains("مدت زمان اعتبار")
         if (hasFee && hasValidity) return true
 
-        return REJECT_KEYWORDS.any { normalized.contains(it) }
+        return REJECT_KEYWORDS.any { normalized.contains(SmsNormalizer.fullNormalize(it)) }
     }
 }
 
@@ -91,34 +97,53 @@ data class PatternCheckCandidate(
     val dateStr: String,
     val timeStr: String,
     val score: Int,
-    val rawSms: String
+    val rawSms: String,
+    val sender: String = ""
 )
 
 object BankSmsEngine {
 
-    /**
-     * تبدیل «تاریخ پیامک» (شمسی، مثل «1403/05/12») و «ساعت پیامک» (مثل «14:30»)
-     * به یک timestamp میلی‌ثانیه‌ای، تا تراکنشِ ثبت‌شده دقیقاً روی **تاریخ خودِ
-     * پیامک** بنشیند، نه تاریخ امروزِ ثبت.
-     *
-     * اگر رشتهٔ تاریخ نامعتبر باشد null برمی‌گردد (فراخواننده به تاریخ امروز
-     * fallback می‌کند). ساعت اختیاری است؛ اگر نامعتبر باشد ۰۰:۰۰ فرض می‌شود.
-     */
+    private val datePattern = Regex("""(?<!\d)([0-9]{2,4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})(?!\d)""")
+    private val timePattern = Regex("""(?<!\d)([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?(?![:\d])""")
+    private val amountPattern = Regex(
+        """(?m)(?:(?<![\p{L}])(?:مبلغ|واریز|برداشت|خرید|کسر|بستانکار|بدهکار)[ \t]*[:=]?[ \t]*|^[ \t]*[+\-][ \t]*)($BANK_SMS_NUMBER)(?![0-9,٫./-][0-9]|[0-9,٫])"""
+    )
+    private val signedAmount = Regex("""(?m)^\s*([+\-])(?=[ \t]*[0-9])""")
+    private val accountPattern = Regex("""(?:حساب|کارت|سپرده|شبا)[ \t]*[:=]?[ \t]*([0-9*Xx•][0-9*Xx•.,/\-]{3,29})(?![0-9*Xx•])""")
+
     fun smsDateTimeToTimestamp(dateStr: String, timeStr: String): Long? {
-        val d = SmsNormalizer.toEnglishDigits(dateStr).trim()
-        val parts = d.split("/", "-", ".").mapNotNull { it.trim().toIntOrNull() }
-        if (parts.size < 3) return null
-        val (jy, jm, jd) = Triple(parts[0], parts[1], parts[2])
-        if (jy < 1300 || jm !in 1..12 || jd !in 1..31) return null
-        val t = SmsNormalizer.toEnglishDigits(timeStr).trim()
-        val tp = t.split(":").mapNotNull { it.trim().toIntOrNull() }
-        val hour = tp.getOrNull(0)?.coerceIn(0, 23) ?: 0
-        val minute = tp.getOrNull(1)?.coerceIn(0, 59) ?: 0
-        return try {
-            PersianCalendarHelper.jalaliToTimestamp(jy, jm, jd, hour, minute)
-        } catch (e: Exception) {
-            null
+        val date = parseDate(SmsNormalizer.toEnglishDigits(dateStr)) ?: return null
+        val time = parseTime(SmsNormalizer.toEnglishDigits(timeStr)) ?: LocalTime.MIDNIGHT
+        val (year, month, day) = date
+        return if (year in 1300..1599) {
+            PersianCalendarHelper.jalaliToTimestamp(year, month, day, time.hour, time.minute)
+        } else {
+            LocalDate.of(year, month, day).atTime(time).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         }
+    }
+
+    private fun parseDate(text: String): Triple<Int, Int, Int>? {
+        val match = datePattern.matchEntire(text.trim()) ?: return null
+        val rawYear = match.groupValues[1]
+        val year = rawYear.toInt().let { if (rawYear.length == 2) it + if (it >= 97) 1300 else 1400 else it }
+        val month = match.groupValues[2].toInt()
+        val day = match.groupValues[3].toInt()
+        if (month !in 1..12) return null
+        val maxDay = when (year) {
+            in 1300..1599 -> PersianCalendarHelper.getDaysInMonth(year, month)
+            in 1900..2099 -> LocalDate.of(year, month, 1).lengthOfMonth()
+            else -> return null
+        }
+        return Triple(year, month, day).takeIf { day in 1..maxDay }
+    }
+
+    private fun parseTime(text: String): LocalTime? {
+        val match = timePattern.matchEntire(text.trim()) ?: return null
+        val hour = match.groupValues[1].toInt()
+        val minute = match.groupValues[2].toInt()
+        val second = match.groupValues[3].toIntOrNull() ?: 0
+        if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+        return LocalTime.of(hour, minute, second)
     }
 
     private val BANK_NUMBERS_MAP = mapOf(
@@ -168,180 +193,86 @@ object BankSmsEngine {
         "بانک دی" to "بانک دی"
     )
 
-    fun isBankSender(senderAddress: String): Boolean {
-        val cleanSender = SmsNormalizer.toEnglishDigits(senderAddress).lowercase()
-        return BANK_NUMBERS_MAP.values.any { list ->
-            list.any { num -> cleanSender.contains(num.lowercase()) }
-        }
-    }
+    private val bankNamesBySender = BANK_NUMBERS_MAP.flatMap { (name, senders) ->
+        senders.map { bankSmsSenderKey(it) to name }
+    }.groupBy({ it.first }, { it.second }).mapValues { (_, names) -> names.distinct().singleOrNull() }
 
-    /**
-     * برخی گوشی‌ها/اپراتورها فیلد sender را با شماره/کد کوتاه پر می‌کنند نه نام بانک، در حالی
-     * که خودِ متن پیامک با نام برند بانک (مثلاً «بلو») شروع می‌شود. برای جلوگیری از رد نادرستِ
-     * پیامک‌های واقعی بانکی که فرستنده‌شان با هیچ‌کدام از مقادیرِ BANK_NUMBERS_MAP مطابقت
-     * ندارد، این تابع علاوه بر sender، ابتدای متن پیامک را هم بررسی می‌کند.
-     */
-    fun isBankSenderOrText(senderAddress: String, smsText: String): Boolean {
-        if (isBankSender(senderAddress)) return true
-        val cleanText = SmsNormalizer.fullNormalize(smsText).lowercase()
-        if (BANK_NAME_KEYWORDS.any { (keyword, _) -> cleanText.contains(keyword.lowercase()) }) {
-            return true
-        }
-        return BANK_NUMBERS_MAP.values.any { list ->
-            list.any { num -> num.length >= 3 && cleanText.contains(num.lowercase()) }
-        }
-    }
+    fun isBankSender(senderAddress: String): Boolean = detectBankNameBySender(senderAddress) != "بانک"
 
-    fun detectBankNameBySender(senderAddress: String): String {
-        val cleanSender = SmsNormalizer.toEnglishDigits(senderAddress).lowercase()
-        for ((bankName, list) in BANK_NUMBERS_MAP) {
-            if (list.any { num -> cleanSender.contains(num.lowercase()) }) {
-                return bankName
-            }
-        }
-        return "بانک"
-    }
+    fun isBankSenderOrText(senderAddress: String, smsText: String): Boolean =
+        detectBankNameBySenderOrText(senderAddress, smsText) != "بانک"
 
-    /**
-     * مشابه [detectBankNameBySender] اما اگر فرستنده مطابقتی نداشت، ابتدای متن پیامک را هم
-     * برای نام برند بانک بررسی می‌کند (نگاه کنید به [isBankSenderOrText]).
-     */
+    fun detectBankNameBySender(senderAddress: String): String =
+        bankNamesBySender[bankSmsSenderKey(senderAddress)] ?: "بانک"
+
     fun detectBankNameBySenderOrText(senderAddress: String, smsText: String): String {
         val bySender = detectBankNameBySender(senderAddress)
         if (bySender != "بانک") return bySender
-        val cleanText = SmsNormalizer.fullNormalize(smsText).lowercase()
-        for ((keyword, bankName) in BANK_NAME_KEYWORDS) {
-            if (cleanText.contains(keyword.lowercase())) {
-                return bankName
-            }
-        }
-        for ((bankName, list) in BANK_NUMBERS_MAP) {
-            if (list.any { num -> num.length >= 3 && cleanText.contains(num.lowercase()) }) {
-                return bankName
+        val firstLine = normalizeBankSmsText(smsText).substringBefore('\n').trim('*', ' ')
+        for ((keyword, name) in BANK_NAME_KEYWORDS.sortedByDescending { it.first.length }) {
+            for (prefix in listOf(keyword, "بانک $keyword")) {
+                if (firstLine.startsWith(prefix) && firstLine.getOrNull(prefix.length)?.isLetter() != true) {
+                    return name
+                }
             }
         }
         return "بانک"
     }
 
-    /**
-     * اجرای موتور امتیازدهی ۵ بخشی (Date, AccountNumber, Amount, Time, Type)
-     */
-    fun evaluateSms(smsText: String, senderAddress: String = ""): PatternCheckCandidate? {
-        if (PasswordSmsFilter.isPasswordOrFeeSms(smsText)) {
-            return null
+    fun evaluateSms(smsText: String, senderAddress: String = ""): PatternCheckCandidate? =
+        evaluateSms(smsText, senderAddress, System.currentTimeMillis(), null, requireBank = false)
+
+    internal fun evaluateSms(
+        smsText: String,
+        senderAddress: String,
+        receivedAt: Long,
+        catalog: BankSmsPatternCatalog?,
+        requireBank: Boolean
+    ): PatternCheckCandidate? {
+        if (smsText.length !in 1..640 || PasswordSmsFilter.isPasswordOrFeeSms(smsText)) return null
+        val text = normalizeBankSmsText(smsText)
+        val matches = catalog?.matches(text, senderAddress).orEmpty()
+        if (matches.size > 1) return null
+        val template = matches.singleOrNull()
+        val detectedName = detectBankNameBySenderOrText(senderAddress, text)
+        val bank = template?.bank ?: when {
+            detectedName != "بانک" -> detectedName
+            else -> catalog?.namesForSender(senderAddress)?.singleOrNull() ?: "بانک"
         }
-        val text = SmsNormalizer.fullNormalize(smsText)
-        var score = 0
-        val bankName = detectBankNameBySenderOrText(senderAddress, smsText)
+        if (requireBank && bank == "بانک") return null
 
-        // 1. Date Check
-        val dateRegex = Regex("""(13\d{2}|14\d{2}|\d{2})[/\.-](\d{1,2})[/\.-](\d{1,2})""")
-        val dateMatch = dateRegex.find(text)
-        val dateStr = if (dateMatch != null) {
-            score++
-            val rawYear = dateMatch.groupValues[1]
-            val m = dateMatch.groupValues[2].padStart(2, '0')
-            val d = dateMatch.groupValues[3].padStart(2, '0')
-            val y = if (rawYear.length == 2) {
-                val yrInt = rawYear.toIntOrNull() ?: 4
-                if (yrInt in 97..99) "13$rawYear" else "14$rawYear"
-            } else rawYear
-            "$y/$m/$d"
-        } else {
-            java.text.SimpleDateFormat("yyyy/MM/dd", java.util.Locale.getDefault()).format(java.util.Date())
-        }
+        val signedDirection = signedAmount.find(text)?.groupValues?.get(1)?.let(::bankSmsDirection)
+        val wordDirection = bankSmsDirection(text)
+        if (signedDirection != null && wordDirection != null && signedDirection != wordDirection) return null
+        val direction = template?.direction ?: wordDirection ?: signedDirection ?: return null
+        if (template != null && wordDirection != null && template.direction != wordDirection) return null
 
-        // 2. Time Check
-        val timeRegex = Regex("""\b(\d{1,2}):(\d{2})\b""")
-        val timeMatch = timeRegex.find(text)
-        val timeStr = if (timeMatch != null) {
-            score++
-            val h = timeMatch.groupValues[1].padStart(2, '0')
-            val min = timeMatch.groupValues[2].padStart(2, '0')
-            "$h:$min"
-        } else {
-            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
-        }
+        val rials = template?.rials ?: amountPattern.findAll(text).mapNotNull { match ->
+            val amount = match.groups[1] ?: return@mapNotNull null
+            val unit = bankSmsUnitAfter(text.substring(amount.range.last + 1))
+            bankSmsRials(amount.value, unit)
+        }.distinct().toList().singleOrNull() ?: return null
+        if (rials < 10 || rials % 10 != 0L) return null
 
-        // 3. Amount Check
-        val textNoCommas = text.replace(",", "").replace("،", "")
-
-        // رفعِ باگِ «بلوبانک هیچی پیدا نمی‌کنه»: حداقل تعداد رقم قبلاً ۴ (و در fallback، ۵) بود،
-        // در حالی که پیامک‌های بلوبانک می‌توانند مبالغ کوچک ریالی مثل «200 ریال» داشته باشند که
-        // فقط ۳ رقم است. حداقل به ۳ رقم کاهش یافت تا این مبالغ هم شناسایی شوند؛ رقم بالای صفر
-        // (rawAmount != null && rawAmount > 0 پایین‌تر) همچنان جلوی مقادیر بی‌معنی را می‌گیرد.
-        val amountRegexList = listOf(
-            Regex("""(?:مبلغ|واریز|برداشت|خرید|تراکنش|انتقال وجه|\+|\-)[:\s]*(\d{3,12})"""),
-            Regex("""(\d{3,12})\s*(?:ریال|تومان|تومن)""")
+        val account = template?.account?.takeIf { it.isNotBlank() }
+            ?: accountPattern.find(text)?.groupValues?.get(1).orEmpty()
+        val explicitDate = template?.date?.takeIf { it.isNotBlank() } ?: datePattern.find(text)?.value.orEmpty()
+        val explicitTime = template?.time?.takeIf { it.isNotBlank() } ?: timePattern.find(text)?.value.orEmpty()
+        val fallback = Instant.ofEpochMilli(receivedAt).atZone(ZoneId.systemDefault())
+        val jalali = PersianCalendarHelper.timestampToJalali(receivedAt)
+        val date = parseDate(explicitDate)
+        val time = parseTime(explicitTime)
+        val (year, month, day) = date ?: Triple(jalali.year, jalali.month, jalali.day)
+        val actualTime = time ?: fallback.toLocalTime()
+        return PatternCheckCandidate(
+            if (bank == "بلو بانک") "بلو بانک سامان"
+            else if (bank == "بانک" || bank.startsWith("بانک ") || bank == "بلو بانک سامان") bank
+            else BANK_NAME_KEYWORDS.firstOrNull { it.first == bank }?.second ?: "بانک $bank",
+            direction, rials / 10, rials, account,
+            String.format(Locale.ROOT, "%04d/%02d/%02d", year, month, day),
+            String.format(Locale.ROOT, "%02d:%02d", actualTime.hour, actualTime.minute),
+            3 + listOf(account.isNotBlank(), date != null, time != null).count { it }, smsText, senderAddress
         )
-        
-        var rawAmount: Long? = null
-        for (reg in amountRegexList) {
-            val match = reg.find(textNoCommas)
-            if (match != null) {
-                rawAmount = match.groupValues[1].toLongOrNull()
-                break
-            }
-        }
-        
-        if (rawAmount == null) {
-            val allNumbers = Regex("""\b(\d{3,12})\b""").findAll(textNoCommas)
-            rawAmount = allNumbers.mapNotNull { it.groupValues[1].toLongOrNull() }.maxOrNull()
-        }
-
-        if (rawAmount != null && rawAmount > 0) score += 2 else return null
-        
-        val isToman = text.contains("تومان") || text.contains("تومن")
-        val amountTomans = if (isToman) rawAmount else rawAmount / 10
-        val amountRials = if (isToman) rawAmount * 10 else rawAmount
-
-        // 4. Type Check
-        // درخواست کاربر: پیامک‌های «انتقال وجه» باید به‌عنوان واریز ثبت شوند (نه برداشت) —
-        // معمولاً این پیامک‌ها برای حساب مقصد مطب صادر می‌شوند و مبلغ دریافتی محسوب می‌شود.
-        val depositWords = listOf("واریز", "افزایش", "بستانکار", "پایا واریز", "ساتنا واریز", "انتقال وجه", "+", "به حساب")
-        val withdrawalWords = listOf("برداشت", "کاهش", "بدهکار", "خرید", "-", "از حساب")
-        
-        var dScore = depositWords.count { text.contains(it) }
-        var wScore = withdrawalWords.count { text.contains(it) }
-        
-        if (text.contains("واریز")) dScore += 2
-        if (text.contains("برداشت") || text.contains("خرید")) wScore += 2
-        
-        val transactionType = if (dScore > wScore) "DEPOSIT" else "WITHDRAWAL"
-        score++
-
-        // 5. Account Number Check
-        val accRegex = Regex("""(?:حساب|کارت|به|از)[\s\:]*([0-9\*\.\-\/]{4,20})""")
-        val accMatch = accRegex.find(text)
-        val rawAcc = accMatch?.groupValues?.get(1) ?: ""
-        val cleanedAcc = SmsNormalizer.cleanAccountNumber(rawAcc)
-        if (cleanedAcc.isNotBlank()) score++
-
-        // رفعِ باگِ «هیچ اعلانی برای پیامک بانکی نمی‌آید»: آستانه‌ی قبلی (score >= 4) عملاً غیرقابل
-        // دستیابی برای بسیاری از پیامک‌های واقعی بانکی بود. امتیاز تضمینی از مبلغ (+۲؛ اجباری،
-        // در غیر این صورت پیش‌تر return null شده) و نوع تراکنش (+۱؛ بدون شرط) فقط برابر ۳ است؛
-        // امتیاز تاریخ (+۱) و ساعت (+۱) فقط وقتی داده می‌شوند که خودِ متن پیامک شامل یک الگوی
-        // تاریخ/ساعت صریح باشد — در حالی که اغلب پیامک‌های بانکی ایرانی («واریز ۵۰۰,۰۰۰ تومان به
-        // حساب ...») هیچ تاریخ/ساعتی داخل متن ندارند (این اطلاعات از متادیتای خودِ پیامک گرفته
-        // می‌شود، نه بدنه‌ی متن). نتیجه: چنین پیامک‌هایی حداکثر به امتیاز ۳ می‌رسیدند و با
-        // آستانه‌ی قبلی (>=4) همیشه silently کنار گذاشته می‌شدند — یعنی evaluateSms برای یک
-        // پیامک بانکی کاملاً معتبر null برمی‌گرداند، پس هیچ نوتیفیکیشنی هم ساخته نمی‌شد. آستانه
-        // به ۳ کاهش یافت تا سیگنال‌های تضمینی (مبلغ + نوع) به‌تنهایی برای تشخیص کافی باشند؛
-        // تاریخ/ساعت/شماره‌حساب همچنان امتیاز اضافه می‌دهند اما دیگر شرط لازم نیستند.
-        if (score >= 3 && amountTomans > 0) {
-            return PatternCheckCandidate(
-                bankName = bankName,
-                transactionType = transactionType,
-                amountTomans = amountTomans,
-                amountRials = amountRials,
-                accountNumberRaw = cleanedAcc,
-                dateStr = dateStr,
-                timeStr = timeStr,
-                score = score,
-                rawSms = smsText
-            )
-        }
-        return null
     }
 
     /**
@@ -398,7 +329,8 @@ object BankSmsEngine {
             )
 
             cursor?.use { c ->
-                val idIdx = c.getColumnIndex("_id")
+                val dateIdx = c.getColumnIndexOrThrow("date")
+                val catalog = BankSmsPatternCatalog.load(context)
                 val addrIdx = c.getColumnIndex("address")
                 val bodyIdx = c.getColumnIndex("body")
 
@@ -407,18 +339,11 @@ object BankSmsEngine {
                     val address = if (addrIdx >= 0) c.getString(addrIdx) ?: "" else ""
                     val body = if (bodyIdx >= 0) c.getString(bodyIdx) ?: "" else ""
 
-                    // 1. Fast Filter by Bank Sender یا نام برند در متن پیامک (نگاه کنید به
-                    // isBankSenderOrText — رفعِ باگِ «اسکن تاریخچه هیچی برای بلوبانک پیدا
-                    // نمی‌کند»، چون فیلد sender این پیامک‌ها با هیچ مقدار ثبت‌شده مطابقت نداشت)
-                    if (isBankSenderOrText(address, body)) {
-                        val result = evaluateSms(body, address)
-                        // حداقل مبلغ تراکنش: پیامک‌های کم‌مبلغ (کارمزد، شارژ خرد و …)
-                        // اصلاً وارد صف نمی‌شوند.
-                        val passesType = typeFilter == null || result?.transactionType == typeFilter
-                        val passesAmount = result != null && result.amountTomans >= minAmountTomans
-                        if (result != null && passesType && passesAmount) {
-                            candidates.add(result)
-                        }
+                    val result = evaluateSms(body, address, c.getLong(dateIdx), catalog, requireBank = true)
+                    if (result != null && result.amountTomans >= minAmountTomans &&
+                        (typeFilter == null || result.transactionType == typeFilter)
+                    ) {
+                        candidates.add(result)
                     }
 
                     if (scannedCount % 50 == 0) {
@@ -426,6 +351,8 @@ object BankSmsEngine {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("BankSmsEngine", "Historical SMS backfill error: ${e.message}", e)
         }

@@ -130,13 +130,38 @@ fun getPatientFormattedName(name: String, gender: String, isPersian: Boolean = t
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainDentalScreen(viewModel: DentalViewModel, initialBankSms: String? = null, initialOpenAppUpdate: Boolean = false) {
+fun MainDentalScreen(
+    viewModel: DentalViewModel,
+    initialBankSms: String? = null,
+    initialOpenAppUpdate: Boolean = false,
+    bankSmsQueueId: Long? = null,
+    onBankSmsDismissed: () -> Unit = {}
+) {
     val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
     val drugTemplates by viewModel.drugTemplates.collectAsStateWithLifecycle(initialValue = emptyList())
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
     val currentViewingImage by viewModel.currentViewingImage.collectAsStateWithLifecycle()
     val navController = androidx.navigation.compose.rememberNavController()
     
+    var smsFromQueue by remember(bankSmsQueueId) { mutableStateOf<BankSmsTxnInfo?>(null) }
+    LaunchedEffect(bankSmsQueueId) {
+        bankSmsQueueId?.let { id ->
+            val row = viewModel.findPendingBankSms(id)
+            if (row == null) {
+                onBankSmsDismissed()
+            } else {
+                smsFromQueue = BankSmsTxnInfo(
+                    bankName = row.bankNameGuess, type = row.type, amountTomans = row.amountTomans,
+                    dateStr = row.dateStr, timeStr = row.timeStr, accountNumberRaw = row.accountNumberRaw,
+                    rawText = row.content, score = row.score, queueId = row.id, smsNativeId = row.smsNativeId
+                )
+            }
+        }
+    }
+    smsFromQueue?.let { info ->
+        BankSmsTransactionDialog(viewModel, isPersian, info, onBankSmsDismissed)
+    }
+
     // لمس نوتیفیکیشن پیامک بانکی → همان پاپ‌آپ کامل ثبت (ماشین‌حساب + تخصیص چندردیفی)
     // که برای آیتم‌های صف «پیامک‌های اسکن‌شده/ثبت‌نشده» هم استفاده می‌شود.
     var pendingBankSmsText by remember(initialBankSms) { mutableStateOf(initialBankSms) }
@@ -160,7 +185,7 @@ fun MainDentalScreen(viewModel: DentalViewModel, initialBankSms: String? = null,
                     rawText = parsed.rawSms.ifBlank { smsText },
                     score = parsed.score
                 ),
-                onDismiss = { pendingBankSmsText = null }
+                onDismiss = { pendingBankSmsText = null; onBankSmsDismissed() }
             )
         } else {
             // اگر پارس کامل نشد، فرم دستی با متن خام پیامک (fallback)
@@ -168,7 +193,7 @@ fun MainDentalScreen(viewModel: DentalViewModel, initialBankSms: String? = null,
                 viewModel = viewModel,
                 isPersian = isPersian,
                 initialSmsText = smsText,
-                onDismiss = { pendingBankSmsText = null }
+                onDismiss = { pendingBankSmsText = null; onBankSmsDismissed() }
             )
         }
     }
@@ -3668,6 +3693,7 @@ fun PatientDetailsView(
             if (editingRx != null) {
                 val currentRx = editingRx!!
                 var eNotes by remember(currentRx) { mutableStateOf(currentRx.notes) }
+                var ePublicNote by remember(currentRx) { mutableStateOf(currentRx.publicNote) }
                 var eDurationStr by remember(currentRx) { mutableStateOf(currentRx.durationDays.toString()) }
                 val gDur = eDurationStr.toIntOrNull() ?: currentRx.durationDays
 
@@ -3710,6 +3736,12 @@ fun PatientDetailsView(
                                 label = { Text(if (isPersian) "ملاحظات دارویی" else "Notes") },
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            OutlinedTextField(
+                                value = ePublicNote,
+                                onValueChange = { ePublicNote = it },
+                                label = { Text(if (isPersian) "دستور برای بیمار" else "Patient instructions") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
 
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
@@ -3747,7 +3779,7 @@ fun PatientDetailsView(
                                 mouthwash = eMouthwashState.toRawString(),
                                 otherMeds = eOtherMedsList.map { it.toRawString() }.filter { it.isNotBlank() }.joinToString("|||"),
                                 notes = eNotes,
-                                publicNote = eNotes,
+                                publicNote = ePublicNote,
                                 durationDays = eDurationStr.toIntOrNull() ?: 5,
                                 doctorApproved = true
                             )

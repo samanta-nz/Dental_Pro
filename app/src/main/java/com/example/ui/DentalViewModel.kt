@@ -190,76 +190,15 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         val incomingSmsFlow = MutableSharedFlow<String>(extraBufferCapacity = 1)
     }
     
-    // UI Language State: "fa" (Persian) or "en" (English)
-    val isPersian = MutableStateFlow(true)
-
-    // Clinic Logo & Dashboard Occasions
-    /**
-     * Uploads a freshly picked local logo file immediately and stores the resulting fileId on
-     * ClinicSettings.logoFileId — the logo's only source of truth (read via settings.logoFileId
-     * + SmartImage, not a local path). SyncEngine.pushPending() still contains its existing
-     * opportunistic upload fallback for a pre-update logoFileId that is still a raw local path;
-     * that fallback is left as-is and simply becomes unnecessary going forward.
-     */
-    fun updateClinicLogo(localFilePath: String) {
-        if (!authorizeDomain("settings", "UPDATE_CLINIC_SETTINGS", doctorOnly = true)) return
-        viewModelScope.launch(Dispatchers.IO) {
-            isMediaUploading.value = true
-            try {
-                // رفع باگ ۱-۵/۲-۲-۱: هر بار از تازه‌ترین نسخه‌ی دیتابیس بخوان — نه از کشِ
-                // settings.value که ممکن است چند لحظه عقب‌تر باشد و تغییرات موازی را بپوشاند.
-                val current = repository.getSettingsOnce() ?: settings.value
-                repository.insertSettings(current.copy(logoFileId = localFilePath))
-                val uploadedFileId = uploadLocalFileOrNull(localFilePath, com.example.util.StorageCategory.CLINIC)
-                if (uploadedFileId != null) {
-                    val fresh = repository.getSettingsOnce() ?: current
-                    repository.insertSettings(fresh.copy(logoFileId = uploadedFileId))
-                    com.example.ui.screens.deleteLocalStagingFileQuietly(localFilePath)
-                }
-                // چه آپلود موفق باشد چه نه، عملیات سینک در صف است؛ در صورت آفلاین‌بودن،
-                // pushPending بعدی فایل را آپلود و مسیر محلی را با شناسه‌ی سروری جایگزین می‌کند.
-                try {
-                    syncEngine.pushPending()
-                } catch (e: Exception) {
-                    // Background sync will retry later
-                }
-            } finally {
-                isMediaUploading.value = false
-            }
-        }
-    }
-
-    val showOccasions = MutableStateFlow(prefs.getBoolean("show_occasions", true))
-    fun setShowOccasions(enabled: Boolean) {
-        showOccasions.value = enabled
-        prefs.edit().putBoolean("show_occasions", enabled).apply()
-    }
-
-    // UI Language State: "fa", "en", "ar", "tr", "az", "zh", "de"
-    val selectedLanguage = MutableStateFlow(prefs.getString("app_language", "fa") ?: "fa")
+    val selectedLanguage = MutableStateFlow(prefs.getString("app_language", "fa").takeIf { it == "fa" || it == "en" } ?: "fa")
 
     fun setLanguage(langCode: String) {
         val clean = langCode.lowercase().trim()
+        if (clean != "fa" && clean != "en") return
         selectedLanguage.value = clean
-        isPersian.value = (clean == "fa")
-        val supported = com.example.util.AppLocalization.SupportedLanguage.fromCode(clean)
-        
-        // Synchronize default calendar system based on language
-        setCalendarType(supported.defaultCalendar)
-        
-        // Synchronize default currency based on language
-        when (clean) {
-            "fa" -> setCurrencyUnit("تومان", 1.0f)
-            "ar" -> setCurrencyUnit("SAR", 1.0f)
-            "tr" -> setCurrencyUnit("₺ TRY", 1.0f)
-            "az" -> setCurrencyUnit("₼ AZN", 1.0f)
-            "zh" -> setCurrencyUnit("¥ CNY", 1.0f)
-            "de" -> setCurrencyUnit("€ EUR", 1.0f)
-            "en" -> setCurrencyUnit("$ USD", 1.0f)
-            else -> setCurrencyUnit("تومان", 1.0f)
-        }
-
+        isPersian.value = clean == "fa"
         prefs.edit().putString("app_language", clean).putBoolean("is_persian", clean == "fa").apply()
+        setCalendarType(com.example.util.AppLocalization.SupportedLanguage.fromCode(clean).defaultCalendar)
     }
 
     // User Roles & Granular Role Permissions
@@ -445,18 +384,8 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         return prefs.getString("auth_account_id", "") ?: ""
     }
 
-    // Currency Unit State & Conversion Rate
-    val currencyUnit = MutableStateFlow(prefs.getString("currency_unit", "تومان") ?: "تومان")
-    val currencyConversionRate = MutableStateFlow(prefs.getFloat("currency_conversion_rate", 1.0f))
-
-    fun setCurrencyUnit(unit: String, rateToToman: Float = 1.0f) {
-        currencyUnit.value = unit
-        currencyConversionRate.value = rateToToman
-        prefs.edit()
-            .putString("currency_unit", unit)
-            .putFloat("currency_conversion_rate", rateToToman)
-            .apply()
-    }
+    val currencyUnit = MutableStateFlow("تومان")
+    val currencyConversionRate = MutableStateFlow(1.0f)
 
     fun clearAllClinicalData() {
         if (!authorizeDomain("settings", "CLEAR_ALL_DATA", isDelete = true, doctorOnly = true)) return
@@ -545,7 +474,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun configureRolePin(role: com.example.feature.auth.UserRole, pin: String) {
-        require(pin.matches(Regex("\\d{4,12}"))) { "PIN must contain 4 to 12 digits" }
+        require(com.example.util.SmsNormalizer.toEnglishDigits(pin).matches(Regex("[0-9]{4,12}"))) { "PIN must contain 4 to 12 digits" }
         val salt = SecurityUtils.generateSalt()
         val hash = SecurityUtils.hashPin(pin, salt)
         if (role == com.example.feature.auth.UserRole.DOCTOR) {
@@ -605,7 +534,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setRolePin(role: com.example.feature.auth.UserRole, pin: String) {
         if (!authorizeDomain("settings", "UPDATE_PIN_SECURITY", doctorOnly = true)) return
-        require(pin.matches(Regex("\\d{4,12}"))) { "PIN must contain 4 to 12 digits" }
+        require(com.example.util.SmsNormalizer.toEnglishDigits(pin).matches(Regex("[0-9]{4,12}"))) { "PIN must contain 4 to 12 digits" }
         configureRolePin(role, pin)
     }
 
@@ -1578,7 +1507,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     val selectedPatientId = MutableStateFlow<Long?>(null)
 
     init {
-        isPersian.value = prefs.getBoolean("is_persian", true)
+        isPersian.value = selectedLanguage.value == "fa"
 
         viewModelScope.launch {
             isGuestMode.collect { guest ->
@@ -1669,9 +1598,12 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * و طرف‌حساب (بیمار) هر تراکنش دست‌نخورده باقی می‌ماند.
      */
     fun settlePosDay(dateKey: String, bankAccountId: Long) {
+        if (!authorizeDomain("payments", "SETTLE_POS")) return
         viewModelScope.launch(Dispatchers.IO) {
-            val account = bankAccounts.value.find { it.id == bankAccountId } ?: return@launch
-            val rows = allPayments.value.filter {
+            repository.inTransaction {
+            val account = database.bankAccountDao().getBankAccountById(bankAccountId)
+                ?.takeIf { !it.isDeleted && !it.isCashFund } ?: return@inTransaction
+            val rows = database.paymentDao().getAllList().filter {
                 !it.isDeleted && it.type == "POS" && it.bankAccountId == null &&
                     com.example.util.PersianCalendarHelper.jalaliKeyOf(it.date) == dateKey
             }
@@ -1679,6 +1611,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                 repository.updatePayment(
                     payment.copy(bankAccountId = account.id, bankAccountSyncId = account.syncId)
                 )
+            }
             }
             try { syncEngine.pushPending() } catch (e: Exception) { /* سینک پس‌زمینه بعداً تلاش می‌کند */ }
         }
@@ -4082,9 +4015,11 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             ids.forEach { id ->
                 val row = database.unregisteredBankSmsDao().getById(id) ?: return@forEach
-                repository.upsertUnregisteredBankSms(
-                    row.copy(status = "PENDING", isDeleted = false, assignedAccountId = null, assignedAccountSyncId = "")
-                )
+                if (row.status != "ASSIGNED") {
+                    repository.upsertUnregisteredBankSms(
+                        row.copy(status = "PENDING", isDeleted = false, assignedAccountId = null, assignedAccountSyncId = "")
+                    )
+                }
             }
             try { syncEngine.pushPending() } catch (e: Exception) { /* سینک پس‌زمینه بعداً تلاش می‌کند */ }
         }
@@ -4125,69 +4060,56 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * یا «نادیده‌گرفته» (IGNORED) — درخواست: قابلیت تغییر وضعیت پیامک‌های ثبت‌شده.
      */
     fun revertRegisteredBankSms(id: Long, status: String = "PENDING") {
+        if (!authorizeDomain("payments", "REVERT_BANK_SMS", doctorOnly = true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val row = database.unregisteredBankSmsDao().getById(id) ?: return@launch
-            if (row.status != "ASSIGNED") return@launch
-            val newStatus = if (status == "IGNORED") "IGNORED" else "PENDING"
-            repository.upsertUnregisteredBankSms(
-                row.copy(status = newStatus, assignedAccountId = null, assignedAccountSyncId = "")
-            )
-            try { syncEngine.pushPending() } catch (e: Exception) { /* سینک پس‌زمینه بعداً تلاش می‌کند */ }
+            try {
+                repository.inTransaction {
+                    val row = database.unregisteredBankSmsDao().getById(id) ?: return@inTransaction
+                    if (row.status != "ASSIGNED" || row.isDeleted) return@inTransaction
+                    val ids = (com.example.data.legacyBankSmsIds(row) + row.smsNativeId).distinct()
+                    database.paymentDao().findByBankSms(ids).forEach { repository.deletePayment(it) }
+                    database.expensePaymentDao().findByBankSms(ids).forEach { repository.deleteExpensePayment(it) }
+                    database.personalTransactionDao().findByBankSms(ids).forEach { repository.deleteTransaction(it) }
+                    repository.upsertUnregisteredBankSms(row.copy(
+                        status = if (status == "IGNORED") "IGNORED" else "PENDING",
+                        assignedAccountId = null, assignedAccountSyncId = "", registeredForSummary = ""
+                    ))
+                }
+                syncEngine.pushPending()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("DentalViewModel", "Could not reverse bank SMS posting", e)
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(appContext, "برگشت ثبت تراکنش انجام نشد", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
-    /**
-     * آماده‌سازیِ اسکنِ جدیدِ پیامک‌ها: (۱) pullِ آخرین وضعیتِ سرور تا تشخیصِ
-     * تکراری به‌روز باشد، (۲) پاک‌کردنِ صفِ PENDINGِ اسکنِ قبلی (نمای موقت)؛
-     * آیتم‌های ASSIGNED/IGNORED/حذف‌شده دست‌نخورده می‌مانند. همیشه پیش از
-     * BankSmsEngine.scanHistoricalSmsBackfill صدا زده شود.
-     */
     suspend fun prepareForNewSmsScan() {
-        try { syncEngine.pullAll() } catch (e: Exception) { /* آفلاین: با آخرین وضعیت محلی موجود ادامه می‌دهیم */ }
-        val stalePendings = database.unregisteredBankSmsDao().getPendingSmsList()
-        stalePendings.forEach { repository.deleteUnregisteredBankSms(it) }
-        try { syncEngine.pushPending() } catch (e: Exception) { /* سینک پس‌زمینه بعداً تلاش می‌کند */ }
+        try {
+            syncEngine.pullAll()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("DentalViewModel", "Bank SMS scan will use local records", e)
+        }
     }
 
-    /**
-     * درجِ نتایجِ موتورِ پیامکِ بانکی در صفِ «ثبت‌نشده‌ها» (لیستِ همهٔ تراکنش‌های
-     * پیامکیِ هنوز ثبت‌نشده در حسابداری). حذفِ تکراری در دو مرحله: (۱) کلیدِ یکتای
-     * smsNativeId برای پیامک‌های کاملاً یکسان، (۲) تطبیقِ تاریخ/ساعت با رکوردهای
-     * ASSIGNED/IGNORED/حذف‌شده (محلی یا سرور) تا مجدداً به صف اضافه نشوند.
-     */
+    suspend fun findPendingBankSms(id: Long): UnregisteredBankSms? =
+        database.unregisteredBankSmsDao().getById(id)?.takeIf { it.status == "PENDING" && !it.isDeleted }
+
     fun enqueueScannedBankSms(candidates: List<com.example.util.PatternCheckCandidate>) {
         viewModelScope.launch(Dispatchers.IO) {
-            candidates.forEach { c ->
-                val wrongKey = c.bankName.trim() + "|" + c.rawSms
-                    .replace(Regex("[۰-۹]"), "#").replace(Regex("[0-9]"), "#")
-                    .replace(Regex("\\s+"), " ").trim().take(500)
-                val wrongFormats = prefs.getStringSet("bank_sms_wrong_formats", emptySet()).orEmpty()
-                if (wrongFormats.any { it == wrongKey || it.substringAfter("|", it) == wrongKey.substringAfter("|", wrongKey) }) return@forEach
-                val hash = (c.rawSms + "|" + c.amountTomans + "|" + c.dateStr + "|" + c.timeStr).hashCode()
-                // dedup روی هر سه مسیر ورود (اسکن/زنده/دستی) — پیامکی که قبلاً ثبت شده،
-                // با همان وضعیت ASSIGNED در لیست «ثبت‌شده‌ها» (تک‌سطری) باقی می‌ماند
-                val existing = database.unregisteredBankSmsDao().getByNativeId("auto_$hash")
-                    ?: database.unregisteredBankSmsDao().getByNativeId("live_$hash")
-                    ?: database.unregisteredBankSmsDao().getByNativeId("manual_$hash")
-                val alreadyHandledByDateTime = existing == null &&
-                    database.unregisteredBankSmsDao().findProcessedByDateTime(c.dateStr, c.timeStr) != null
-                if (existing == null && !alreadyHandledByDateTime) {
-                    repository.upsertUnregisteredBankSms(
-                        UnregisteredBankSms(
-                            smsNativeId = "auto_$hash",
-                            content = c.rawSms,
-                            bankNameGuess = c.bankName,
-                            type = c.transactionType,
-                            amountTomans = c.amountTomans,
-                            accountNumberRaw = c.accountNumberRaw,
-                            dateStr = c.dateStr,
-                            timeStr = c.timeStr,
-                            score = c.score
-                        )
-                    )
+            val wrongFormats = prefs.getStringSet("bank_sms_wrong_formats", emptySet()).orEmpty()
+            candidates.forEach { candidate ->
+                val format = com.example.reminders.bankSmsFormatKey(candidate.rawSms)
+                if (wrongFormats.none { it.substringAfter("|", it) == format }) {
+                    repository.enqueueBankSms(database.unregisteredBankSmsDao(), candidate.toQueueRow())
                 }
             }
-            try { syncEngine.pushPending() } catch (e: Exception) { /* سینک پس‌زمینه بعداً تلاش می‌کند */ }
+            try { syncEngine.pushPending() } catch (e: Exception) { /* Sync worker retries. */ }
         }
     }
 
@@ -4207,30 +4129,22 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         sender: String = ""
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val hash = (rawText + "|" + amountTomans + "|" + dateStr + "|" + timeStr).hashCode()
-            // اگر قبلاً از مسیر زنده (live_) یا اسکن (auto_) در صف قرار گرفته، دوباره درج نشود
-            val existing = database.unregisteredBankSmsDao().getByNativeId("live_$hash")
-                ?: database.unregisteredBankSmsDao().getByNativeId("auto_$hash")
-                ?: database.unregisteredBankSmsDao().getByNativeId("manual_$hash")
-            if (existing == null) {
-                repository.upsertUnregisteredBankSms(
-                    UnregisteredBankSms(
-                        smsNativeId = "manual_$hash",
-                        sender = sender,
-                        content = rawText,
-                        bankNameGuess = bankName,
-                        type = type,
-                        amountTomans = amountTomans,
-                        accountNumberRaw = accountNumberRaw,
-                        dateStr = dateStr,
-                        timeStr = timeStr,
-                        score = score
-                    )
-                )
-            } else if (existing.status == "IGNORED") {
-                // انتقال دوباره به لیست ثبت‌نشده‌ها
-                repository.upsertUnregisteredBankSms(existing.copy(status = "PENDING"))
-            }
+            repository.enqueueBankSms(
+                database.unregisteredBankSmsDao(),
+                UnregisteredBankSms(
+                    smsNativeId = com.example.data.bankSmsNativeId(rawText, dateStr, timeStr),
+                    sender = sender,
+                    content = rawText,
+                    bankNameGuess = bankName,
+                    type = type,
+                    amountTomans = amountTomans,
+                    accountNumberRaw = accountNumberRaw,
+                    dateStr = dateStr,
+                    timeStr = timeStr,
+                    score = score
+                ),
+                restoreIgnored = true
+            )
             try { syncEngine.pushPending() } catch (e: Exception) { /* سینک پس‌زمینه بعداً تلاش می‌کند */ }
         }
     }
@@ -4249,163 +4163,184 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         bankAccountId: Long,
         allocations: List<BankSmsAllocation>,
         smsNativeId: String,
-        smsDedupHash: Int? = null,
         queueItemId: Long? = null,
         smsRecordSeed: UnregisteredBankSms? = null,
         // تاریخ خودِ پیامک بانکی (میلی‌ثانیه). اگر null باشد، تاریخ امروز استفاده می‌شود.
         // درخواست کاربر: تاریخِ تراکنش باید برابر تاریخِ پیامک ثبت شود، نه روزِ ثبت.
         smsTimestamp: Long? = null,
+        onFailure: ((String) -> Unit)? = null,
         onDone: (() -> Unit)? = null
     ) {
+        val domains = allocations.map { allocation ->
+            when (allocation.kind) {
+                "PATIENT" -> "payments"
+                "CLINIC_EXPENSE", "PARTY" -> "expenses"
+                else -> "personal"
+            }
+        }.distinct()
+        if (domains.any { !authorizeDomain(it, "REGISTER_BANK_SMS") }) {
+            onFailure?.invoke("دسترسی ثبت این تراکنش را ندارید")
+            return
+        }
         viewModelScope.launch {
             try {
-                // تاریخِ تراکنش = تاریخِ پیامک (اگر معتبر باشد)، وگرنه اکنون.
-                val txnDate = smsTimestamp ?: System.currentTimeMillis()
-                allocations.filter { it.amount > 0 }.forEach { alloc ->
-                    if (isDeposit) {
-                        when (alloc.kind) {
-                            "PATIENT" -> repository.insertPayment(
-                                Payment(
-                                    patientId = alloc.targetId ?: return@forEach,
-                                    amount = alloc.amount,
-                                    // واریزِ پیامکی همیشه «کارت به کارت» به مقصدِ کارتِ انتخاب‌شده است.
-                                    type = "CARD",
-                                    bankAccountId = bankAccountId,
-                                    sourceSmsNativeId = smsNativeId,
-                                    date = txnDate,
-                                    notes = alloc.description.ifBlank { null }
-                                )
-                            )
-                            else -> repository.insertTransaction(
-                                PersonalTransaction(
-                                    type = "INCOME",
-                                    subAccountName = alloc.targetName.ifBlank { "درآمد متفرقه" },
-                                    amount = alloc.amount,
-                                    description = alloc.description,
-                                    bankAccountId = bankAccountId,
-                                    sourceSmsNativeId = smsNativeId,
-                                    paymentMethod = "CARD_TRANSFER",
-                                    date = txnDate
-                                )
-                            )
+                repository.inTransaction {
+                    val dao = database.unregisteredBankSmsDao()
+                    val queued = when {
+                        queueItemId != null -> requireNotNull(dao.getById(queueItemId))
+                        else -> dao.getByNativeId(smsNativeId)
+                            ?: smsRecordSeed?.let { seed ->
+                                com.example.data.legacyBankSmsIds(seed).firstNotNullOfOrNull { id ->
+                                    dao.getByNativeId(id)?.takeIf { it.content == seed.content }
+                                }
+                            }
+                    }
+                    val smsRow = requireNotNull(queued ?: smsRecordSeed) { "پیامک پیدا نشد" }
+                    require(!smsRow.isDeleted && smsRow.status == "PENDING") { "این پیامک قبلاً پردازش شده است" }
+                    val linkedIds = (com.example.data.legacyBankSmsIds(smsRow) + smsRow.smsNativeId).distinct()
+                    require(database.paymentDao().findByBankSms(linkedIds).isEmpty() &&
+                        database.expensePaymentDao().findByBankSms(linkedIds).isEmpty() &&
+                        database.personalTransactionDao().findByBankSms(linkedIds).isEmpty()) {
+                        "برای این پیامک سند حسابداری وجود دارد"
+                    }
+                    val account = requireNotNull(database.bankAccountDao().getBankAccountById(bankAccountId)) { "حساب بانکی پیدا نشد" }
+                    require(!account.isDeleted && !account.isCashFund) { "حساب بانکی معتبر انتخاب کنید" }
+                    require(smsRow.type == if (isDeposit) "DEPOSIT" else "WITHDRAWAL") { "نوع تراکنش با پیامک مطابقت ندارد" }
+                    require(allocations.isNotEmpty() && allocations.all { it.amount > 0 } &&
+                        allocations.fold(0L) { total, row -> Math.addExact(total, row.amount) } == smsRow.amountTomans) {
+                        "جمع تخصیص‌ها باید برابر مبلغ پیامک باشد"
+                    }
+                    val allowedKinds = if (isDeposit) setOf("PATIENT", "MISC_INCOME")
+                        else setOf("CLINIC_EXPENSE", "PARTY", "PERSON", "PERSONAL_SUB")
+                    for (allocation in allocations) {
+                        require(allocation.kind in allowedKinds) { "نوع تخصیص نامعتبر است" }
+                        val id = allocation.targetId
+                        when (allocation.kind) {
+                            "PATIENT" -> require(id != null && database.patientDao().getPatientById(id)?.isDeleted == false) { "بیمار پیدا نشد" }
+                            "CLINIC_EXPENSE" -> require(id != null && database.clinicExpenseDao().getExpenseById(id)?.isDeleted == false) { "هزینه پیدا نشد" }
+                            "PARTY" -> require(id != null && database.partyAccountDao().getById(id)?.isDeleted == false) { "طرف‌حساب پیدا نشد" }
+                            "PERSON" -> require(allocation.targetName.isNotBlank()) { "شخص را انتخاب کنید" }
+                            "MISC_INCOME" -> require(allocation.description.isNotBlank()) { "شرح درآمد الزامی است" }
                         }
-                    } else {
-                        when (alloc.kind) {
-                            "CLINIC_EXPENSE" -> repository.insertExpensePayment(
-                                ExpensePayment(
-                                    clinicExpenseId = alloc.targetId ?: return@forEach,
-                                    amount = alloc.amount,
-                                    method = "CARD_TRANSFER",
-                                    bankAccountId = bankAccountId,
-                                    sourceSmsNativeId = smsNativeId,
-                                    date = txnDate,
-                                    note = alloc.description
-                                )
-                            )
-                            // برداشتِ پیامکی به «طرف حساب» (طرف‌حسابِ هزینه‌های مطب) —
-                            // پرداختِ کلیِ طرف‌حساب بدون نیاز به فاکتورِ مشخص.
-                            "PARTY" -> repository.insertExpensePayment(
-                                ExpensePayment(
-                                    clinicExpenseId = 0L,
-                                    partyAccountId = alloc.targetId ?: return@forEach,
-                                    amount = alloc.amount,
-                                    method = "CARD_TRANSFER",
-                                    bankAccountId = bankAccountId,
-                                    sourceSmsNativeId = smsNativeId,
-                                    date = txnDate,
-                                    note = alloc.description
-                                )
-                            )
-                            "PERSON" -> {
-                                // حساب اشخاص: در بخش فرزندان با نام شخص و ریز حساب قابل گزارش‌گیری است
-                                repository.insertChildrenExpense(
-                                    ChildrenExpense(
-                                        childName = alloc.targetName,
-                                        title = alloc.description.ifBlank { "برداشت بانکی" },
+                    }
+
+                    // تاریخِ تراکنش = تاریخِ پیامک (اگر معتبر باشد)، وگرنه اکنون.
+                    val txnDate = smsTimestamp ?: System.currentTimeMillis()
+                    allocations.forEach { alloc ->
+                        if (isDeposit) {
+                            when (alloc.kind) {
+                                "PATIENT" -> repository.insertPayment(
+                                    Payment(
+                                        patientId = requireNotNull(alloc.targetId),
                                         amount = alloc.amount,
-                                        date = txnDate
+                                        // واریزِ پیامکی همیشه «کارت به کارت» به مقصدِ کارتِ انتخاب‌شده است.
+                                        type = "CARD",
+                                        bankAccountId = bankAccountId,
+                                        sourceSmsNativeId = smsRow.smsNativeId,
+                                        date = txnDate,
+                                        notes = alloc.description.ifBlank { null }
                                     )
                                 )
-                                repository.insertTransaction(
+                                else -> repository.insertTransaction(
                                     PersonalTransaction(
-                                        type = "EXPENSE",
-                                        subAccountName = "حساب اشخاص: ${alloc.targetName}",
+                                        type = "INCOME",
+                                        subAccountName = alloc.targetName.ifBlank { "درآمد متفرقه" },
                                         amount = alloc.amount,
-                                        description = alloc.description.ifBlank { "برداشت بانکی — ${alloc.targetName}" },
+                                        description = alloc.description,
                                         bankAccountId = bankAccountId,
-                                        sourceSmsNativeId = smsNativeId,
+                                        sourceSmsNativeId = smsRow.smsNativeId,
                                         paymentMethod = "CARD_TRANSFER",
                                         date = txnDate
                                     )
                                 )
                             }
-                            else -> repository.insertTransaction(
-                                PersonalTransaction(
-                                    type = "EXPENSE",
-                                    subAccountName = alloc.targetName.ifBlank { "سایر" },
-                                    amount = alloc.amount,
-                                    description = alloc.description,
-                                    bankAccountId = bankAccountId,
-                                    sourceSmsNativeId = smsNativeId,
-                                    paymentMethod = "CARD_TRANSFER",
-                                    date = txnDate
+                        } else {
+                            when (alloc.kind) {
+                                "CLINIC_EXPENSE" -> repository.insertExpensePayment(
+                                    ExpensePayment(
+                                        clinicExpenseId = requireNotNull(alloc.targetId),
+                                        amount = alloc.amount,
+                                        method = "CARD_TRANSFER",
+                                        bankAccountId = bankAccountId,
+                                        sourceSmsNativeId = smsRow.smsNativeId,
+                                        date = txnDate,
+                                        note = alloc.description
+                                    )
                                 )
-                            )
+                                // برداشتِ پیامکی به «طرف حساب» (طرف‌حسابِ هزینه‌های مطب) —
+                                // پرداختِ کلیِ طرف‌حساب بدون نیاز به فاکتورِ مشخص.
+                                "PARTY" -> repository.insertExpensePayment(
+                                    ExpensePayment(
+                                        clinicExpenseId = 0L,
+                                        partyAccountId = requireNotNull(alloc.targetId),
+                                        amount = alloc.amount,
+                                        method = "CARD_TRANSFER",
+                                        bankAccountId = bankAccountId,
+                                        sourceSmsNativeId = smsRow.smsNativeId,
+                                        date = txnDate,
+                                        note = alloc.description
+                                    )
+                                )
+                                "PERSON" -> {
+                                    repository.insertTransaction(
+                                        PersonalTransaction(
+                                            type = "EXPENSE",
+                                            subAccountName = "حساب اشخاص: ${alloc.targetName}",
+                                            amount = alloc.amount,
+                                            description = alloc.description.ifBlank { "برداشت بانکی — ${alloc.targetName}" },
+                                            bankAccountId = bankAccountId,
+                                            sourceSmsNativeId = smsRow.smsNativeId,
+                                            paymentMethod = "CARD_TRANSFER",
+                                            date = txnDate
+                                        )
+                                    )
+                                }
+                                else -> repository.insertTransaction(
+                                    PersonalTransaction(
+                                        type = "EXPENSE",
+                                        subAccountName = alloc.targetName.ifBlank { "سایر" },
+                                        amount = alloc.amount,
+                                        description = alloc.description,
+                                        bankAccountId = bankAccountId,
+                                        sourceSmsNativeId = smsRow.smsNativeId,
+                                        paymentMethod = "CARD_TRANSFER",
+                                        date = txnDate
+                                    )
+                                )
+                            }
                         }
                     }
-                }
 
-                // خروج آیتم از صف «پیامک‌های ثبت‌نشده» پس از ثبت موفق + نگهداری رکورد
-                // «ثبت‌شده» با خلاصهٔ «بابت» برای نمایش تک‌سطری (مبلغ | بابت | تاریخ) و سینک ابری
-                val accountSyncId = bankAccounts.value.find { it.id == bankAccountId }?.syncId
-                    ?: database.bankAccountDao().getAllList().find { it.id == bankAccountId }?.syncId
-                    ?: ""
-                val forSummary = allocations.filter { it.amount > 0 }.joinToString("، ") { alloc ->
-                    when (alloc.kind) {
-                        "PATIENT" -> "بیمار: ${alloc.targetName}"
-                        "MISC_INCOME" -> "درآمد متفرقه"
-                        "CLINIC_EXPENSE" -> "هزینه: ${alloc.targetName}"
-                        "PARTY" -> "طرف‌حساب: ${alloc.targetName}"
-                        "PERSONAL_SUB" -> "شخصی: ${alloc.targetName}"
-                        "PERSON" -> "شخص: ${alloc.targetName}"
-                        else -> alloc.targetName.ifBlank { "سایر" }
+                    // خروج آیتم از صف «پیامک‌های ثبت‌نشده» پس از ثبت موفق + نگهداری رکورد
+                    // «ثبت‌شده» با خلاصهٔ «بابت» برای نمایش تک‌سطری (مبلغ | بابت | تاریخ) و سینک ابری
+                    val forSummary = allocations.filter { it.amount > 0 }.joinToString("، ") { alloc ->
+                        when (alloc.kind) {
+                            "PATIENT" -> "بیمار: ${alloc.targetName}"
+                            "MISC_INCOME" -> "درآمد متفرقه"
+                            "CLINIC_EXPENSE" -> "هزینه: ${alloc.targetName}"
+                            "PARTY" -> "طرف‌حساب: ${alloc.targetName}"
+                            "PERSONAL_SUB" -> "شخصی: ${alloc.targetName}"
+                            "PERSON" -> "شخص: ${alloc.targetName}"
+                            else -> alloc.targetName.ifBlank { "سایر" }
+                        }
                     }
-                }
 
-                val queuedRow = when {
-                    queueItemId != null -> database.unregisteredBankSmsDao().getById(queueItemId)
-                    smsDedupHash != null ->
-                        database.unregisteredBankSmsDao().getByNativeId("live_$smsDedupHash")
-                            ?: database.unregisteredBankSmsDao().getByNativeId("auto_$smsDedupHash")
-                            ?: database.unregisteredBankSmsDao().getByNativeId("manual_$smsDedupHash")
-                    else -> database.unregisteredBankSmsDao().getByNativeId(smsNativeId)
-                }
-
-                if (queuedRow != null) {
                     repository.upsertUnregisteredBankSms(
-                        queuedRow.copy(
+                        smsRow.copy(
                             status = "ASSIGNED",
                             assignedAccountId = bankAccountId,
-                            assignedAccountSyncId = accountSyncId,
-                            registeredForSummary = forSummary
-                        )
-                    )
-                } else if (smsRecordSeed != null) {
-                    // ثبت از روی نوتیفیکیشن بدون رکورد صف: یک رکورد «ثبت‌شده» ساخته می‌شود
-                    // تا در لیست تک‌سطری ثبت‌شده‌ها دیده شود و به سرور هم سینک شود
-                    repository.upsertUnregisteredBankSms(
-                        smsRecordSeed.copy(
-                            status = "ASSIGNED",
-                            assignedAccountId = bankAccountId,
-                            assignedAccountSyncId = accountSyncId,
+                            assignedAccountSyncId = account.syncId,
                             registeredForSummary = forSummary
                         )
                     )
                 }
                 onDone?.invoke()
                 try { syncEngine.pushPending() } catch (e: Exception) { /* سینک پس‌زمینه بعداً تلاش می‌کند */ }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e("DentalViewModel", "registerBankSmsTransaction failed: ${e.message}", e)
+                Log.e("DentalViewModel", "registerBankSmsTransaction failed", e)
+                onFailure?.invoke(if (e is IllegalArgumentException) e.message.orEmpty() else "ثبت تراکنش انجام نشد")
             }
         }
     }

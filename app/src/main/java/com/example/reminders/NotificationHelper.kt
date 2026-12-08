@@ -127,31 +127,18 @@ fun showOccasionReminder(context: Context, notificationId: Int, title: String, t
     postNotificationSafely(context, notificationId, notification)
 }
 
-fun showBankSmsNotification(
-    context: Context,
-    notificationId: Int,
-    bankName: String,
-    transactionType: String,
-    amountText: String,
-    dateStr: String = "امروز",
-    timeStr: String = "",
-    rawSmsText: String
-) {
+const val EXTRA_BANK_SMS_QUEUE_ID = "com.dentalpro.clinic.BANK_SMS_QUEUE_ID"
+
+fun showBankSmsNotification(context: Context, rowId: Long) {
     if (!canPostNotifications(context)) return
     ensureNotificationChannels(context)
-
+    val notificationId = rowId.hashCode()
     val intent = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra("EXTRA_OPEN_BANK_SMS", rawSmsText)
+        putExtra(EXTRA_BANK_SMS_QUEUE_ID, rowId)
     }
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     val pendingIntent = PendingIntent.getActivity(context, notificationId, intent, flags)
-
-    val isDeposit = transactionType == "DEPOSIT"
-    // بانک و مبلغ به‌عنوان مهم‌ترین اطلاعات در عنوان برجسته (Bold)
-    val title = if (isDeposit) "📥 $amountText تومان واریز — $bankName" else "📤 $amountText تومان برداشت — $bankName"
-    val timePart = if (timeStr.isNotBlank()) "    🕒 ساعت: $timeStr" else ""
-    val expandedBody = "🏦 بانک: $bankName\n💰 مبلغ: $amountText تومان\n📅 تاریخ: $dateStr$timePart\nلمس کنید جهت ثبت خودکار در حسابداری"
 
     val notification = NotificationCompat.Builder(context, CHANNEL_BANK_SMS)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

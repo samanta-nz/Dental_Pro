@@ -5,118 +5,47 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
 import android.util.Log
+import com.example.data.AppDatabase
+import com.example.data.DentalRepository
+import com.example.data.enqueueBankSms
+import com.example.data.toQueueRow
 import com.example.util.BankSmsEngine
-import com.example.util.PersianNumberFormatter
+import com.example.util.BankSmsPatternCatalog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
-/**
- * دریافت‌کننده زنده پیامک‌های بانکی دریافتی گوشی (SMS Broadcast Receiver)
- * ۱) استخراج هوشمند تراکنش با موتور امتیازدهی ۵ بخشی (Date, Time, Type, Amount, Account)
- * ۲) ارسال نوتیفیکیشن با اولویت بالا — لمس نوتیفیکیشن دیالوگ ثبت در حسابداری را ۱ کلیکی باز می‌کند
- * ۳) اگر تراکنش به هیچ حساب شناخته‌شده‌ای متصل نشود، در صف «پیامک‌های ثبت‌نشده»
- *    (UnregisteredBankSms) درج می‌شود تا بعداً به‌صورت گروهی تخصیص یابد.
- */
 class BankSmsReceiver : BroadcastReceiver() {
-
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
-
         val pendingResult = goAsync()
-        try {
-            val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
-            val senderAddress = messages.firstOrNull()?.originatingAddress ?: ""
-            val fullSmsText = messages.joinToString("") { it.displayMessageBody ?: "" }
-            if (fullSmsText.isBlank()) {
+        val app = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+                val first = messages.firstOrNull() ?: return@launch
+                val sender = first.originatingAddress.orEmpty()
+                if (messages.any { it.originatingAddress.orEmpty() != sender }) return@launch
+                val text = messages.joinToString("") { it.displayMessageBody.orEmpty() }
+                val prefs = app.getSharedPreferences("dental_pro_prefs", Context.MODE_PRIVATE)
+                val wrongFormats = prefs.getStringSet("bank_sms_wrong_formats", emptySet()).orEmpty()
+                if (wrongFormats.any { it.substringAfter("|", it) == bankSmsFormatKey(text) }) return@launch
+                val candidate = BankSmsEngine.evaluateSms(
+                    text, sender, first.timestampMillis.takeIf { it > 0 } ?: System.currentTimeMillis(),
+                    BankSmsPatternCatalog.load(app), requireBank = true
+                ) ?: return@launch
+                val db = AppDatabase.getDatabase(app)
+                val queued = DentalRepository(db).enqueueBankSms(db.unregisteredBankSmsDao(), candidate.toQueueRow())
+                if (queued.inserted) showBankSmsNotification(app, queued.row.id)
+            } catch (e: Exception) {
+                Log.e("BankSmsReceiver", "Could not queue bank SMS", e)
+            } finally {
                 pendingResult.finish()
-                return
             }
-
-            // فیلتر اولیه بر اساس فرستنده یا نام برند در متن پیامک: هماهنگ با
-            // scanHistoricalSmsBackfill (که این چک را قبل از evaluateSms انجام می‌دهد)، تا
-            // کاهش آستانه‌ی امتیازدهی باعث false-positive روی پیامک‌های غیربانکی نشود.
-            // isBankSenderOrText (به‌جای isBankSender تنها) استفاده می‌شود چون فیلد sender
-            // برخی پیامک‌های بلوبانک با هیچ‌کدام از مقادیر ثبت‌شده مطابقت ندارد، در حالی که
-            // خودِ متن پیامک با نام برند («بلو») شروع می‌شود.
-            if (senderAddress.isNotBlank() && !BankSmsEngine.isBankSenderOrText(senderAddress, fullSmsText)) {
-                pendingResult.finish()
-                return
-            }
-
-            // قالب‌هایی که کاربر «تشخیص اشتباه» زده، دیگر تحلیل و در صف ثبت نمی‌شوند.
-            val wrongKey = senderAddress.trim() + "|" + fullSmsText
-                .replace(Regex("[۰-۹]"), "#").replace(Regex("[0-9]"), "#")
-                .replace(Regex("\\s+"), " ").trim().take(500)
-            val wrongFormats = context.getSharedPreferences("dental_pro_prefs", Context.MODE_PRIVATE)
-                .getStringSet("bank_sms_wrong_formats", emptySet()).orEmpty()
-            if (wrongFormats.any { key -> wrongKey == key || key.substringAfter("|", key) == wrongKey.substringAfter("|", wrongKey) }) {
-                pendingResult.finish()
-                return
-            }
-
-            // موتور هوشمند استخراج (نرمال‌سازی + فیلتر رمز/کارمزد + امتیازدهی ۵ بخشی)
-            val candidate = BankSmsEngine.evaluateSms(fullSmsText, senderAddress)
-
-            if (candidate != null && candidate.amountTomans > 0) {
-                Log.d("BankSmsReceiver", "تراکنش پیامک بانکی کشف شد: ${candidate.bankName} - ${candidate.amountTomans} تومان - نوع: ${candidate.transactionType}")
-
-                val formattedAmount = PersianNumberFormatter.formatAmount(candidate.amountTomans)
-                val notificationId = ("bank_sms_" + System.currentTimeMillis()).hashCode()
-
-                showBankSmsNotification(
-                    context = context,
-                    notificationId = notificationId,
-                    bankName = candidate.bankName,
-                    transactionType = candidate.transactionType,
-                    amountText = formattedAmount,
-                    dateStr = candidate.dateStr,
-                    timeStr = candidate.timeStr,
-                    rawSmsText = fullSmsText
-                )
-
-                // کارِ دیتابیس خارج از ترده اصلی (BroadcastReceiver باید سریع پایان یابد)
-                Thread {
-                    try {
-                        val db = com.example.data.AppDatabase.getDatabase(context.applicationContext)
-                        val repo = com.example.data.DentalRepository(db)
-                        kotlinx.coroutines.runBlocking {
-                            // بازتعریف صف «پیامک‌های ثبت‌نشده»: هر تراکنش پیامکی بانکی تا زمانی که
-                            // در حسابداری ثبت (یا نادیده گرفته) نشود، در این صف لیست می‌ماند و لمس
-                            // هر آیتم، همان پاپ‌آپ ثبت تراکنشِ نوتیفیکیشن را باز می‌کند. پس همیشه
-                            // (با dedup روی smsNativeId) درج می‌شود — پس از ثبت از طریق پاپ‌آپ،
-                            // وضعیت آیتم به ASSIGNED تغییر می‌کند و از صف خارج می‌شود.
-                            // درج از مسیر Repository انجام می‌شود تا در صف سینک رئال‌تایم سرور قرار گیرد.
-                            val hash = (candidate.rawSms + "|" + candidate.amountTomans + "|" + candidate.dateStr + "|" + candidate.timeStr).hashCode()
-                            val existing = db.unregisteredBankSmsDao().getByNativeId("live_$hash")
-                                ?: db.unregisteredBankSmsDao().getByNativeId("auto_$hash")
-                                ?: db.unregisteredBankSmsDao().getByNativeId("manual_$hash")
-                            if (existing == null) {
-                                repo.upsertUnregisteredBankSms(
-                                    com.example.data.UnregisteredBankSms(
-                                        smsNativeId = "live_$hash",
-                                        sender = senderAddress,
-                                        content = candidate.rawSms,
-                                        bankNameGuess = candidate.bankName,
-                                        type = candidate.transactionType,
-                                        amountTomans = candidate.amountTomans,
-                                        accountNumberRaw = candidate.accountNumberRaw,
-                                        dateStr = candidate.dateStr,
-                                        timeStr = candidate.timeStr,
-                                        score = candidate.score
-                                    )
-                                )
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.e("BankSmsReceiver", "خطا در صف‌کردن پیامک بانکی: ${e.message}", e)
-                    } finally {
-                        pendingResult.finish()
-                    }
-                }.start()
-                return // pendingResult توسط ترده بالا بسته می‌شود
-            }
-            pendingResult.finish()
-        } catch (e: Exception) {
-            Log.e("BankSmsReceiver", "خطا در تحلیل پیامک بانکی: ${e.message}", e)
-            pendingResult.finish()
         }
     }
 }
+
+internal fun bankSmsFormatKey(text: String): String = text
+    .replace(Regex("[۰-۹0-9]"), "#")
+    .replace(Regex("""\s+"""), " ").trim().take(500)

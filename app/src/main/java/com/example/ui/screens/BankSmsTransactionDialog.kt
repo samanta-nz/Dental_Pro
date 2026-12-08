@@ -80,22 +80,15 @@ fun BankSmsTransactionDialog(
         bankAccounts.filter { !it.isDeleted && !it.isCashFund }
     }
 
-    // پیش‌فرض: حساب بانکی «همنام بانک» پیامک در حساب‌ها و کارت‌ها؛ سپس تطبیق شماره حساب/کارت
-    val defaultAccount = remember(accountPool, info) {
-        accountPool.firstOrNull { acc ->
-            info.bankName.isNotBlank() && info.bankName != "بانک" &&
-                (acc.bankName.contains(info.bankName) || info.bankName.contains(acc.bankName))
-        } ?: accountPool.firstOrNull { acc ->
-            val raw = info.accountNumberRaw
-            val accNum = acc.accountNumber.filter { it.isDigit() }
-            val cardNum = acc.cardNumber.filter { it.isDigit() }
-            raw.isNotBlank() && (
-                (accNum.isNotBlank() && (accNum.endsWith(raw) || raw.endsWith(accNum))) ||
-                    (cardNum.isNotBlank() && cardNum.endsWith(raw))
-                )
-        } ?: accountPool.firstOrNull()
+    val defaultAccount = remember(accountPool, info.accountNumberRaw) {
+        com.example.util.matchBankSmsAccount(info.accountNumberRaw, accountPool)
     }
-    var selectedAccountId by remember(defaultAccount) { mutableStateOf(defaultAccount?.id) }
+    var chosenAccountId by androidx.compose.runtime.saveable.rememberSaveable(info.smsNativeId, info.rawText) {
+        mutableStateOf<Long?>(null)
+    }
+    val selectedAccountId = (chosenAccountId ?: defaultAccount?.id)?.takeIf { id -> accountPool.any { it.id == id } }
+    var isSaving by remember(info) { mutableStateOf(false) }
+    var saveError by remember(info) { mutableStateOf<String?>(null) }
 
     // بیماران تسویه‌نشده: جمع هزینه درمان‌ها (منهای تخفیف) بیشتر از جمع پرداختی‌ها
     val unsettledPatients = remember(patients, allTreatments, allPayments) {
@@ -314,46 +307,25 @@ fun BankSmsTransactionDialog(
 
                         HorizontalDivider(color = accentColor.copy(alpha = 0.2f))
 
-                        // حساب بانکی به‌صورت خودکار از بانک پیامک تطبیق و «قفل» می‌شود — فقط یک گزینه
-                        // (درخواست ۶: کاربر نباید حساب مقصد/مبدا را آزادانه تغییر دهد)
-                        val lockedAccount = defaultAccount
-                        LaunchedEffect(defaultAccount) {
-                            selectedAccountId = defaultAccount?.id
-                        }
-                        val lockedAcc = accountPool.find { it.id == selectedAccountId }
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        var chooseAccount by remember { mutableStateOf(false) }
+                        val selected = accountPool.find { it.id == selectedAccountId }
+                        Box {
+                            OutlinedButton(
+                                onClick = { chooseAccount = true },
+                                enabled = !isSaving && accountPool.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                                if (lockedAcc != null) {
-                                    Column {
-                                        Text(
-                                            text = "💳 ${lockedAcc.bankName}" +
-                                                (if (lockedAcc.accountNumber.isNotBlank()) " — ${lockedAcc.accountNumber}" else ""),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = if (isPersian) "به‌صورت خودکار از بانک پیامک انتخاب شد (غیرقابل تغییر)" else "Auto-matched from the SMS bank (locked)",
-                                            fontSize = 9.5.sp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = if (isPersian) "حساب بانکی مطابق بانک پیامک یافت نشد" else "No bank account matched the SMS bank",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.error,
-                                        fontWeight = FontWeight.Bold
+                                Text(selected?.let { account ->
+                                    val number = account.cardNumber.ifBlank { account.accountNumber }.takeLast(4)
+                                    listOf(account.bankName, number).filter { it.isNotBlank() }.joinToString(" · ")
+                                } ?: if (isPersian) "حساب بانکی را انتخاب کنید" else "Choose a bank account")
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                            }
+                            DropdownMenu(expanded = chooseAccount, onDismissRequest = { chooseAccount = false }) {
+                                accountPool.forEach { account ->
+                                    DropdownMenuItem(
+                                        text = { Text(listOf(account.bankName, account.cardNumber.ifBlank { account.accountNumber }).filter { it.isNotBlank() }.joinToString(" · ")) },
+                                        onClick = { chosenAccountId = account.id; chooseAccount = false }
                                     )
                                 }
                             }
@@ -604,13 +576,16 @@ fun BankSmsTransactionDialog(
                     rows.filter { it.kind == "PATIENT" || it.kind == "CLINIC_EXPENSE" || it.kind == "PARTY" }.all { it.targetId != null } &&
                     // درآمد متفرقه باید دارای شرح/توضیح باشد (درخواست ۶)
                     rows.filter { it.kind == "MISC_INCOME" }.all { it.description.isNotBlank() }
-                val canRegister = selectedAccountId != null && rowsSum == total && allRowsValid
+                val canRegister = !isSaving && selectedAccountId != null && rowsSum == total && allRowsValid
+                saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
                 Button(
                     onClick = {
                         val accId = selectedAccountId ?: return@Button
-                        val hash = (info.rawText + "|" + info.amountTomans + "|" + info.dateStr + "|" + info.timeStr).hashCode()
-                        val nativeId = info.smsNativeId ?: "live_$hash"
+                        val nativeId = info.smsNativeId
+                            ?: com.example.data.bankSmsNativeId(info.rawText, info.dateStr, info.timeStr)
+                        isSaving = true
+                        saveError = null
                         val allocations = rows.map { r ->
                             BankSmsAllocation(
                                 kind = r.kind,
@@ -627,7 +602,6 @@ fun BankSmsTransactionDialog(
                             bankAccountId = accId,
                             allocations = allocations,
                             smsNativeId = nativeId,
-                            smsDedupHash = hash,
                             queueItemId = info.queueId,
                             smsTimestamp = smsTs,
                             smsRecordSeed = com.example.data.UnregisteredBankSms(
@@ -640,15 +614,20 @@ fun BankSmsTransactionDialog(
                                 dateStr = info.dateStr,
                                 timeStr = info.timeStr,
                                 score = info.score
-                            )
+                            ),
+                            onFailure = { message ->
+                                isSaving = false
+                                saveError = if (isPersian) message else "The transaction could not be saved. Check the account and allocations."
+                            }
                         ) {
+                            isSaving = false
+                            onDismiss()
                             android.widget.Toast.makeText(
                                 viewModel.appContext,
                                 if (isPersian) "تراکنش $typeWord با موفقیت ثبت شد" else "Transaction registered",
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
                         }
-                        onDismiss()
                     },
                     enabled = canRegister,
                     modifier = Modifier.fillMaxWidth(),

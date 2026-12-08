@@ -15,7 +15,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.reminders.EXTRA_BANK_SMS_QUEUE_ID
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import coil.ImageLoader
@@ -28,6 +30,16 @@ import com.example.ui.theme.MyApplicationTheme
 
 class MainActivity : FragmentActivity() {
   private val viewModel: DentalViewModel by viewModels()
+  private var initialBankSms by mutableStateOf<String?>(null)
+  private var bankSmsQueueId by mutableStateOf<Long?>(null)
+
+  private fun handleBankSmsIntent(intent: android.content.Intent?) {
+    intent ?: return
+    if (intent.hasExtra(EXTRA_BANK_SMS_QUEUE_ID) || intent.hasExtra("EXTRA_OPEN_BANK_SMS")) {
+      bankSmsQueueId = intent.getLongExtra(EXTRA_BANK_SMS_QUEUE_ID, 0).takeIf { it > 0 }
+      initialBankSms = intent.getStringExtra("EXTRA_OPEN_BANK_SMS")
+    }
+  }
 
   override fun onStart() {
     super.onStart()
@@ -48,6 +60,8 @@ class MainActivity : FragmentActivity() {
 
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
+    setIntent(intent)
+    handleBankSmsIntent(intent)
     handleDeepLink(intent)
     if (intent.getBooleanExtra("EXTRA_OPEN_APP_UPDATE", false)) viewModel.checkForAppUpdate(notify = false)
   }
@@ -65,6 +79,7 @@ class MainActivity : FragmentActivity() {
 
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    handleBankSmsIntent(intent)
     handleDeepLink(intent)
 
     // کارهای غیرضروری برای اولین فریم به بعد از رسمِ UI موکول می‌شوند تا
@@ -100,10 +115,20 @@ class MainActivity : FragmentActivity() {
           color = MaterialTheme.colorScheme.background
         ) {
           val isUnlocked by viewModel.isAppUnlocked.collectAsStateWithLifecycle()
-          val initialBankSms = remember { intent?.getStringExtra("EXTRA_OPEN_BANK_SMS") }
-          val initialOpenAppUpdate = remember { intent?.getBooleanExtra("EXTRA_OPEN_APP_UPDATE", false) ?: false }
+          val initialOpenAppUpdate = intent?.getBooleanExtra("EXTRA_OPEN_APP_UPDATE", false) ?: false
           if (isUnlocked) {
-            MainDentalScreen(viewModel = viewModel, initialBankSms = initialBankSms, initialOpenAppUpdate = initialOpenAppUpdate)
+            MainDentalScreen(
+              viewModel = viewModel,
+              initialBankSms = initialBankSms,
+              initialOpenAppUpdate = initialOpenAppUpdate,
+              bankSmsQueueId = bankSmsQueueId,
+              onBankSmsDismissed = {
+                bankSmsQueueId = null
+                initialBankSms = null
+                intent?.removeExtra(EXTRA_BANK_SMS_QUEUE_ID)
+                intent?.removeExtra("EXTRA_OPEN_BANK_SMS")
+              }
+            )
           } else {
             AuthScreen(
               viewModel = viewModel,

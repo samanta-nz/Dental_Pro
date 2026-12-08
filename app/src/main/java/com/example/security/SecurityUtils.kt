@@ -51,7 +51,7 @@ object SecurityUtils {
     }
 
     fun hashPin(pin: String, saltBase64: String): String {
-        val encoded = derivePinHash(pin, saltBase64, CURRENT_PBKDF2_ITERATIONS)
+        val encoded = derivePinHash(com.example.util.SmsNormalizer.toEnglishDigits(pin), saltBase64, CURRENT_PBKDF2_ITERATIONS)
         return "$PIN_HASH_VERSION\$$CURRENT_PBKDF2_ITERATIONS\$$encoded"
     }
 
@@ -70,11 +70,14 @@ object SecurityUtils {
                 iterations = LEGACY_PBKDF2_ITERATIONS
                 expected = storedHash
             }
-            val computed = derivePinHash(enteredPin, storedSalt, iterations)
-            MessageDigest.isEqual(
-                computed.toByteArray(StandardCharsets.US_ASCII),
-                expected.toByteArray(StandardCharsets.US_ASCII)
-            )
+            val normalized = com.example.util.SmsNormalizer.toEnglishDigits(enteredPin)
+            sequenceOf(normalized, enteredPin).distinct().any { candidate ->
+                val computed = derivePinHash(candidate, storedSalt, iterations)
+                MessageDigest.isEqual(
+                    computed.toByteArray(StandardCharsets.US_ASCII),
+                    expected.toByteArray(StandardCharsets.US_ASCII)
+                )
+            }
         } catch (_: Exception) {
             false
         }

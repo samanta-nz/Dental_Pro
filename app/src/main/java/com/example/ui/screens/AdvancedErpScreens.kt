@@ -3143,45 +3143,6 @@ fun ClinicSettingsScreen(
 
                         Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-                        // Currency Selector
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = if (isPersian) "واحد پولی نمایش مبالغ و محاسبات:" else "Display Currency Unit:",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                listOf(
-                                    "تومان",
-                                    "ریال",
-                                    "SAR",
-                                    "₺ TRY",
-                                    "₼ AZN",
-                                    "¥ CNY",
-                                    "€ EUR",
-                                    "$ USD"
-                                ).forEach { unit ->
-                                    val isSupported = unit == "تومان" || unit == "ریال" || unit == "$ USD"
-                                    FilterChip(
-                                        selected = currencyUnit == unit,
-                                        onClick = { 
-                                            if (isSupported) {
-                                                viewModel.setCurrencyUnit(unit) 
-                                            } else {
-                                                android.widget.Toast.makeText(context, if (isPersian) "بزودی" else "Coming soon", android.widget.Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        label = { Text(unit, fontSize = 11.sp, fontWeight = if (currencyUnit == unit) FontWeight.Bold else FontWeight.Normal) }
-                                    )
-                                }
-                            }
-                        }
-
                         Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
                         // Calendar Type Selector (Shamsi, Qamari, Miladi)
