@@ -44,12 +44,12 @@ object ReportGenerators {
         patientName: String, treatments: List<Treatment>, payments: List<Payment>,
         dateFmt: (Long) -> String, amountFmt: (Long) -> String
     ): File {
-        val totalCost = treatments.sumOf { it.netCost }
+        val totalCost = treatments.sumOf { it.billedCost }
         val totalPaid = payments.postedTotal()
         val balance = totalCost - totalPaid
         val rows = mutableListOf<List<String>>()
         treatments.sortedBy { it.date }.forEach {
-            rows.add(listOf("درمان: ${it.title}", dateFmt(it.date), "${amountFmt(it.netCost)} $currency"))
+            rows.add(listOf((if (it.status == "COMPLETED") "درمان: " else "برآورد: ") + it.title, dateFmt(it.date), "${amountFmt(it.netCost)} $currency"))
         }
         payments.sortedBy { it.date }.forEach {
             rows.add(listOf("پرداخت (${paymentTypeLabel(it.type)})", dateFmt(it.date), "-${amountFmt(it.amount)} $currency"))

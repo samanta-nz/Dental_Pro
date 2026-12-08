@@ -405,13 +405,9 @@ val PartyAccount.displayLabel: String
     get() = partyDisplayLabel(title, name)
 
 /** آیا این فاکتور متعلق به این طرف‌حساب است؟ (ردیف‌های قدیمی با تطبیق نام هم شناخته می‌شوند.) */
-fun ClinicExpense.belongsToParty(party: PartyAccount): Boolean {
-    if (isDeleted) return false
-    if (partyAccountId != null) return partyAccountId == party.id
-    val n = party.name.trim()
-    if (n.isBlank()) return false
-    return subAccountName.trim().equals(n, ignoreCase = true)
-}
+fun ClinicExpense.belongsToParty(party: PartyAccount): Boolean = !isDeleted &&
+    if (partyAccountSyncId.isNotBlank()) partyAccountSyncId == party.syncId else partyAccountId == party.id
+
 
 /**
  * دفترِ یک طرف حساب: فاکتورها (+) و پرداختی‌ها (−).

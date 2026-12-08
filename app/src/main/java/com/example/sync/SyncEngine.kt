@@ -150,6 +150,11 @@ class SyncEngine(
             afterId = op.id
             try {
                 if (requireMatchingAccount() != syncOwner) throw AccountMismatchException()
+                if (Supabase.isStaffWorkspace && op.collectionTable == "financial_ledger") {
+                    database.pendingSyncOpDao().deleteById(op.id)
+                    processedInBatch++
+                    continue
+                }
                 if (op.operation == "DELETE") {
                     deleteRemoteDocument(op.collectionTable, op.recordSyncId)
                     if (requireMatchingAccount() != syncOwner) throw AccountMismatchException()
@@ -787,7 +792,28 @@ class SyncEngine(
         local: T? = null
     ): T {
         val prepared = com.example.util.EntityMapper.preparePulledJson(json, clazz)
-        val obj = gson.fromJson(prepared, clazz)
+        val jsonObject = com.google.gson.JsonParser.parseString(prepared).asJsonObject
+        val raw = com.google.gson.JsonParser.parseString(json).asJsonObject
+        val fields = when (clazz.simpleName) {
+            "Appointment" -> listOf("plannedTreatmentSyncIds", "doctorSyncId")
+            "Payment" -> listOf("installmentSyncId", "settledAt")
+            "ClinicExpense" -> listOf("dueDate")
+            "PartyAccount" -> listOf("staffSyncId")
+            "StaffMember" -> listOf("accessPolicy", "accountUserId")
+            "ClinicSettings" -> listOf("openingMinute", "closingMinute")
+            else -> emptyList()
+        }
+        if (fields.isNotEmpty()) {
+            val previous = local?.let { gson.toJsonTree(it).asJsonObject }
+            for (field in fields) {
+                if (!raw.has(field)) {
+                    val value = previous?.get(field)
+                    if (value != null) jsonObject.add(field, value)
+                    else if (field == "closingMinute") jsonObject.addProperty(field, 1440)
+                }
+            }
+        }
+        val obj = gson.fromJson(jsonObject, clazz)
         if (local != null) {
             com.example.util.EntityMapper.overlayLocalOnlyFields(obj, local)
         }

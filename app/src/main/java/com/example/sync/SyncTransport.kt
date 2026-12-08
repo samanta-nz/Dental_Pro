@@ -12,7 +12,7 @@ interface SyncTransport {
     suspend fun upload(file: File, bucket: String, category: StorageCategory): String?
 }
 object SupabaseSyncTransport : SyncTransport {
-    override suspend fun ensureAccountId(): String = Supabase.ensureAccountId()
+    override suspend fun ensureAccountId(): String = Supabase.ensureClinicId()
     override suspend fun upsert(table: String, syncId: String, data: Map<String, Any>) = Supabase.upsertRow(table, syncId, data)
     override suspend fun delete(table: String, syncId: String) = Supabase.deleteRow(table, syncId)
     override suspend fun upload(file: File, bucket: String, category: StorageCategory): String? = Supabase.uploadToBucket(file, bucket, category)

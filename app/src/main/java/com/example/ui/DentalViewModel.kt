@@ -21,6 +21,7 @@ import com.example.data.*
 import com.example.feature.auth.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -424,7 +425,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
             .putString("auth_user_phone", phone)
             .putString("auth_user_email", email)
             .putString("auth_doctor_name", doctorName)
-        if (accountId.isNotBlank()) editor.putString("auth_account_id", accountId)
+        if (accountId.isNotBlank()) editor.putString("auth_principal_id", accountId)
         editor.apply()
     }
 
@@ -467,9 +468,12 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     /** رفعِ باگِ «لاگین با ایمیل موجود در دیتابیس»: فقط تطبیق ایمیل کافی نیست — اگر شناسه‌ی
      * حساب هم کش شده باشد، باید دقیقاً با حساب فعلی یکی باشد تا پروفایلِ کش‌شده «معتبر» تلقی شود. */
-    fun getCachedAccountId(): String {
-        return prefs.getString("auth_account_id", "") ?: ""
-    }
+    fun getCachedAccountId(): String =
+        prefs.getString("auth_principal_id", null) ?: prefs.getString("auth_account_id", "").orEmpty()
+
+    fun canUseOfflineOwnerProfile(): Boolean = !prefs.getBoolean("auth_clinic_staff", false)
+    fun usesCloudStaffAccount(): Boolean = cloudStaffSession.value
+
 
     val currencyUnit = MutableStateFlow("تومان")
     val currencyConversionRate = MutableStateFlow(1.0f)
@@ -727,14 +731,32 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private var staffRightsMonitor: kotlinx.coroutines.Job? = null
+
+    private fun startStaffRightsMonitor() {
+        staffRightsMonitor?.cancel()
+        if (!cloudStaffSession.value) return
+        staffRightsMonitor = viewModelScope.launch {
+            while (cloudStaffSession.value && isAppUnlocked.value) {
+                kotlinx.coroutines.delay(30_000L)
+                try {
+                    if (!refreshStaffRights()) break
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { break }
+            }
+        }
+    }
+
     fun onAppBackgrounded() {
+        staffRightsMonitor?.cancel()
         prefs.edit().putLong("app_backgrounded_at", System.currentTimeMillis()).apply()
     }
 
     fun onAppForegrounded() {
+        startStaffRightsMonitor()
         if (bootstrapCompletedForAccount != null && com.example.util.Supabase.currentSession != null && !isGuestMode.value) {
             viewModelScope.launch(Dispatchers.IO) {
-                try { syncEngine.pushPending(); if (database.pendingSyncOpDao().countOnce() == 0) syncEngine.pullAll() }
+                try { if (refreshStaffRights()) { syncEngine.pushPending(); if (database.pendingSyncOpDao().countOnce() == 0) syncEngine.pullAll() } }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { Log.w("DentalViewModel", "Foreground sync will retry") }
             }
@@ -3509,10 +3531,18 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun deleteExpensePayment(payment: ExpensePayment) {
-        if (!authorizeDomain("expenses", "DELETE_EXPENSE_PAYMENT", isDelete = true)) return
+    fun deleteExpensePayment(payment: ExpensePayment, onResult: (Boolean) -> Unit = {}) {
+        if (!authorizeDomain("expenses", "DELETE_EXPENSE_PAYMENT", isDelete = true)) { onResult(false); return }
         viewModelScope.launch {
-            repository.deleteExpensePayment(payment)
+            val deleted = try {
+                repository.inTransaction {
+                    val current = database.expensePaymentDao().getBySyncId(payment.syncId) ?: return@inTransaction false
+                    require(current.sourceSmsNativeId.isBlank() && current.method != "CHEQUE") { "PAYMENT_LINKED" }
+                    deleteExpensePayment(current)
+                    true
+                }
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(deleted)
         }
     }
 
@@ -3544,59 +3574,51 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * تسویه فروشنده با تخصیص [ExpensePayment] روی هزینه‌های پرداخت‌نشدهٔ همان فروشنده.
      * دیگر هزینهٔ خرید جدید نمی‌سازد (باگ قبلی addExpense روی «تسویه حساب فروشنده»).
      */
-    fun payVendor(vendor: Vendor, amount: Long, note: String = "") {
-        if (amount <= 0L) return
-        if (!authorizeDomain("vendors", "UPDATE_VENDOR")) return
+    fun payVendor(vendor: Vendor, amount: Long, note: String, accountId: Long?, onResult: (Boolean) -> Unit = {}) {
+        if (amount <= 0L || !authorizeDomain("expenses", "ADD_EXPENSE_PAYMENT")) { onResult(false); return }
         viewModelScope.launch {
-            val related = clinicExpenses.value
-                .filter { it.belongsToVendor(vendor) }
-                .sortedBy { it.date }
-            val existingPays = allExpensePayments.value.filter { !it.isDeleted }
-            val payNote = note.ifBlank { "پرداخت به ${vendor.name}" }
-            if (related.isEmpty()) {
-                repository.insertVendor(
-                    vendor.copy(
-                        totalPaid = vendor.totalPaid + amount,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                )
-                return@launch
-            }
-            var remaining = amount
-            for (exp in related) {
-                if (remaining <= 0L) break
-                val already = existingPays.filter { it.countsAsPartyPayment() && it.clinicExpenseId == exp.id }.sumOf { it.amount }
-                val due = (exp.amount - already).coerceAtLeast(0L)
-                if (due <= 0L) continue
-                val chunk = minOf(due, remaining)
-                repository.insertExpensePayment(
-                    ExpensePayment(
-                        clinicExpenseId = exp.id,
-                        amount = chunk,
-                        method = "CARD_TRANSFER",
-                        date = System.currentTimeMillis(),
-                        note = payNote
-                    )
-                )
-                remaining -= chunk
-            }
-            if (remaining > 0L) {
-                repository.insertExpensePayment(
-                    ExpensePayment(
-                        clinicExpenseId = related.last().id,
-                        amount = remaining,
-                        method = "CARD_TRANSFER",
-                        date = System.currentTimeMillis(),
-                        note = payNote
-                    )
-                )
-            }
-            repository.insertVendor(
-                vendor.copy(
-                    totalPaid = vendor.totalPaid + amount,
-                    updatedAt = System.currentTimeMillis()
-                )
-            )
+            val result = try {
+                repository.inTransaction {
+                    val account = requireAccount(accountId, cash = false)
+                    val current = database.vendorDao().getBySyncId(vendor.syncId)?.takeIf { !it.isDeleted }
+                        ?: error("VENDOR_MISSING")
+                    var invoices = database.clinicExpenseDao().getAllList().filter { it.belongsToVendor(current) }.sortedBy { it.date }
+                    if (invoices.isEmpty() && current.totalOrders > 0L) {
+                        val linkedId = insertExpense(ClinicExpense(
+                            category = "فروشنده", expenseGroup = PartySection.STORE.key,
+                            amount = current.totalOrders, description = current.name, subAccountName = current.name,
+                            vendorId = current.id, paymentMethod = "DEBT",
+                            syncId = "vendor-opening:" + current.syncId
+                        ))
+                        invoices = listOfNotNull(getExpenseByIdOnce(linkedId))
+                    }
+                    val prior = outstandingExpenseAmounts(invoices, database.expensePaymentDao().getAllList())
+                    var remaining = amount
+                    for (invoice in invoices) {
+                        if (remaining <= 0L) break
+                        val allocation = minOf(remaining, prior[invoice.id] ?: 0L)
+                        if (allocation <= 0) continue
+                        insertExpensePayment(ExpensePayment(clinicExpenseId = invoice.id, amount = allocation,
+                            method = "CARD_TRANSFER", bankAccountId = account.id, note = note))
+                        remaining -= allocation
+                    }
+                    if (remaining > 0L) {
+                        val party = if (invoices.isEmpty()) {
+                            database.partyAccountDao().getBySyncId("vendor:" + current.syncId)
+                                ?: PartyAccount(section = PartySection.STORE.key, title = PartySection.STORE.faTitle,
+                                    name = current.name, phone = current.phone, syncId = "vendor:" + current.syncId)
+                                    .let { it.copy(id = insertPartyAccount(it)) }
+                        } else null
+                        insertExpensePayment(ExpensePayment(
+                            clinicExpenseId = invoices.lastOrNull()?.id ?: 0L, partyAccountId = party?.id,
+                            amount = remaining, method = "CARD_TRANSFER", bankAccountId = account.id, note = note
+                        ))
+                    }
+                    insertVendor(current.copy(totalPaid = Math.addExact(current.totalPaid, amount), updatedAt = System.currentTimeMillis()))
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(result)
         }
     }
 
@@ -3629,17 +3651,34 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Delete Clinic Expense
-    fun updateExpense(expense: ClinicExpense) {
-        if (!authorizeDomain("expenses", "UPDATE_EXPENSE")) return
+    fun updateExpense(expense: ClinicExpense, onResult: (Boolean) -> Unit = {}) {
+        if (!authorizeDomain("expenses", "UPDATE_EXPENSE")) { onResult(false); return }
         viewModelScope.launch {
-            repository.updateExpense(expense)
+            val saved = try {
+                repository.inTransaction {
+                    val current = database.clinicExpenseDao().getBySyncId(expense.syncId)
+                    require(current != null && !current.isDeleted && current.updatedAt == expense.updatedAt) { "STALE_EXPENSE" }
+                    updateExpense(current.copy(amount = expense.amount, description = expense.description,
+                        date = expense.date, dueDate = expense.dueDate, updatedAt = System.currentTimeMillis()))
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(saved)
         }
     }
 
-    fun deleteExpense(expense: ClinicExpense) {
-        if (!authorizeDomain("expenses", "DELETE_EXPENSE", isDelete = true)) return
+    fun deleteUnpaidExpense(expense: ClinicExpense, onResult: (Boolean) -> Unit = {}) {
+        if (!authorizeDomain("expenses", "DELETE_EXPENSE", isDelete = true)) { onResult(false); return }
         viewModelScope.launch {
-            repository.deleteExpense(expense)
+            val deleted = try {
+                repository.inTransaction {
+                    val current = database.clinicExpenseDao().getBySyncId(expense.syncId) ?: return@inTransaction false
+                    require(database.expensePaymentDao().getPaymentsForExpenseOnce(current.id).isEmpty()) { "PAYMENT_LINKED" }
+                    deleteExpense(current)
+                    true
+                }
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(deleted)
         }
     }
 
@@ -3691,14 +3730,26 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * از لیست حقوق نمایش داده نمی‌شود (فیلتر در UI).
      */
     fun syncSalaryParties() {
+        if (!canPerform("expenses", StaffAction.CREATE)) return
         viewModelScope.launch {
-            val staff = repository.allStaffMembers.first().filter { !it.isDeleted && it.fullName.isNotBlank() }
-            staff.forEach { s ->
-                repository.findOrCreateParty(
-                    com.example.data.PartySection.SALARY,
-                    com.example.data.PartySection.SALARY.faTitle,
-                    s.fullName
-                )
+            repository.inTransaction {
+                val staff = database.staffMemberDao().getAllList().filter { !it.isDeleted && it.fullName.isNotBlank() }
+                val parties = database.partyAccountDao().getAllList().filter { !it.isDeleted && it.section == PartySection.SALARY.key }
+                for (person in staff) {
+                    val named = staff.count { it.fullName.trim().equals(person.fullName.trim(), ignoreCase = true) }
+                    val current = parties.firstOrNull { it.staffSyncId == person.syncId } ?:
+                        parties.singleOrNull { named == 1 && it.staffSyncId.isBlank() && it.name.trim().equals(person.fullName.trim(), true) }
+                    if (current == null) {
+                        insertPartyAccount(PartyAccount(
+                            section = PartySection.SALARY.key, title = PartySection.SALARY.faTitle,
+                            name = person.fullName, phone = person.phone, staffSyncId = person.syncId,
+                            syncId = "staff-payroll:" + person.syncId
+                        ))
+                    } else if (current.name != person.fullName || current.phone != person.phone || current.staffSyncId != person.syncId) {
+                        insertPartyAccount(current.copy(name = person.fullName, phone = person.phone,
+                            staffSyncId = person.syncId, updatedAt = System.currentTimeMillis()))
+                    }
+                }
             }
         }
     }
@@ -3723,27 +3774,32 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * فاکتور در clinic_expenses با partyAccountId و شمارهٔ خودکارِ per-party می‌نشیند.
      */
     fun addPartyInvoice(
-        party: com.example.data.PartyAccount,
-        amount: Long,
-        description: String = "",
-        date: Long = System.currentTimeMillis(),
-        invoiceDetails: String = ""
+        party: PartyAccount, amount: Long, description: String,
+        date: Long = System.currentTimeMillis(), invoiceDetails: String = "",
+        dueDate: Long? = null, billId: String? = null, onResult: (Boolean) -> Unit = {}
     ) {
-        if (amount <= 0L) return
-        if (!authorizeDomain("expenses", "ADD_EXPENSE")) return
+        if (amount <= 0L || !authorizeDomain("expenses", "ADD_EXPENSE")) { onResult(false); return }
         viewModelScope.launch {
-            repository.insertExpense(
-                ClinicExpense(
-                    category = party.title.ifBlank { party.section },
-                    expenseGroup = party.section,
-                    partyAccountId = party.id,
-                    amount = amount,
-                    description = listOf(description.trim(), invoiceDetails.trim()).filter { it.isNotBlank() }.joinToString(" — "),
-                    date = date,
-                    subAccountName = party.name,
-                    paymentMethod = "DEBT"
-                )
-            )
+            val result = try {
+                repository.inTransaction {
+                    val current = database.partyAccountDao().getBySyncId(party.syncId)
+                    require(current != null && !current.isDeleted) { "PARTY_MISSING" }
+                    val syncId = billId?.trim()?.takeIf(String::isNotEmpty)?.let {
+                        UUID.nameUUIDFromBytes(("bill:" + current.syncId + ":" + it).toByteArray()).toString()
+                    } ?: UUID.randomUUID().toString()
+                    val prior = database.clinicExpenseDao().getBySyncId(syncId)
+                    require(prior == null || prior.amount == amount) { "DUPLICATE_REFERENCE" }
+                    insertExpense(ClinicExpense(
+                        category = current.title.ifBlank { current.section }, expenseGroup = current.section,
+                        partyAccountId = current.id, amount = amount,
+                        description = listOf(description.trim(), invoiceDetails.trim()).filter { it.isNotBlank() }.joinToString(" — "),
+                        date = date, dueDate = dueDate, subAccountName = current.name, paymentMethod = "DEBT",
+                        syncId = syncId
+                    ))
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(result)
         }
     }
 
@@ -3753,64 +3809,77 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * (sourceSmsNativeId) یا انتقال چک (method = CHEQUE با شمارهٔ چک).
      * پرداختِ «کلیِ طرف‌حساب» (بدون فاکتورِ مشخص) با clinicExpenseId = 0 ثبت می‌شود.
      */
-    fun addPartyPayment(
-        party: com.example.data.PartyAccount,
+    fun savePartyPayment(
+        party: PartyAccount,
+        invoice: ClinicExpense?,
         amount: Long,
-        method: String = "CARD_TRANSFER",
-        bankAccountId: Long? = null,
-        date: Long = System.currentTimeMillis(),
-        note: String = "",
-        chequeNumber: String? = null,
-        chequeDueDate: Long? = null,
-        chequeBank: String? = null,
-        sourceSmsNativeId: String = ""
+        method: String,
+        bankAccountId: Long?,
+        date: Long,
+        editing: ExpensePayment? = null,
+        draftId: String,
+        onResult: (Boolean) -> Unit
     ) {
-        if (amount <= 0L) return
-        if (!authorizeDomain("expenses", "ADD_EXPENSE_PAYMENT")) return
+        val action = if (editing == null) "ADD_EXPENSE_PAYMENT" else "UPDATE_EXPENSE_PAYMENT"
+        if (!authorizeDomain("expenses", action)) { onResult(false); return }
         viewModelScope.launch {
-            repository.insertExpensePayment(
-                ExpensePayment(
-                    clinicExpenseId = 0L,
-                    partyAccountId = party.id,
-                    amount = amount,
-                    method = method,
-                    bankAccountId = bankAccountId,
-                    sourceSmsNativeId = sourceSmsNativeId,
-                    chequeNumber = chequeNumber,
-                    chequeDueDate = chequeDueDate,
-                    chequeBank = chequeBank,
-                    chequeStatus = if (method == "CHEQUE") "PENDING" else "CLEARED",
-                    date = date,
-                    note = note.ifBlank { "پرداخت به ${party.displayLabel}" }
-                )
-            )
+            val saved = try {
+                repository.inTransaction {
+                    require(amount > 0L && method in setOf("CASH", "CARD_TRANSFER", "POS", "INTERNET")) { "INVALID_AMOUNT" }
+                    val account = requireAccount(bankAccountId, cash = method == "CASH")
+                    val currentParty = database.partyAccountDao().getBySyncId(party.syncId)
+                    require(currentParty != null && !currentParty.isDeleted) { "PARTY_MISSING" }
+                    val target = invoice?.let { database.clinicExpenseDao().getBySyncId(it.syncId) }
+                    require(invoice == null || target?.belongsToParty(currentParty) == true) { "INVOICE_MISSING" }
+                    val current = editing?.let { database.expensePaymentDao().getBySyncId(it.syncId) }
+                    if (editing != null) {
+                        require(current != null && !current.isDeleted && current.updatedAt == editing.updatedAt &&
+                            current.sourceSmsNativeId.isBlank() && current.method != "CHEQUE") { "PAYMENT_LINKED" }
+                    }
+                    val row = current ?: ExpensePayment(clinicExpenseId = 0L, amount = amount, syncId = draftId)
+                    insertExpensePayment(row.copy(
+                        clinicExpenseId = target?.id ?: 0L, partyAccountId = currentParty.id, amount = amount,
+                        method = method, bankAccountId = account.id, date = date,
+                        chequeStatus = "CLEARED", updatedAt = System.currentTimeMillis(),
+                        note = row.note.ifBlank { "پرداخت به " + currentParty.displayLabel }
+                    ))
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(saved)
         }
     }
 
-    /** پرداختِ یک فاکتورِ مشخصِ یک طرف‌حساب (مبلغ می‌تواند از ماندهٔ فاکتور بیشتر باشد = بستانکاری). */
-    fun payPartyInvoice(
-        party: com.example.data.PartyAccount,
-        invoice: ClinicExpense,
-        amount: Long,
-        method: String = "CARD_TRANSFER",
-        bankAccountId: Long? = null,
-        date: Long = System.currentTimeMillis(),
-        note: String = ""
+    fun saveUtilityPayment(
+        party: PartyAccount, billId: String, paymentId: String, billDate: Long, paymentDate: Long,
+        amount: Long, method: String, bankAccountId: Long?, onResult: (Boolean) -> Unit
     ) {
-        if (amount <= 0L) return
-        if (!authorizeDomain("expenses", "ADD_EXPENSE_PAYMENT")) return
+        if (!authorizeDomain("expenses", "ADD_EXPENSE_PAYMENT") || !authorizeDomain("expenses", "ADD_EXPENSE")) { onResult(false); return }
         viewModelScope.launch {
-            repository.insertExpensePayment(
-                ExpensePayment(
-                    clinicExpenseId = invoice.id,
-                    partyAccountId = party.id,
-                    amount = amount,
-                    method = method,
-                    bankAccountId = bankAccountId,
-                    date = date,
-                    note = note.ifBlank { "پرداخت فاکتور ${invoice.invoiceNumber.ifBlank { invoice.id.toString() }} — ${party.displayLabel}" }
-                )
-            )
+            val saved = try {
+                repository.inTransaction {
+                    require(amount > 0L && billId.isNotBlank() && paymentId.isNotBlank()) { "INVALID_AMOUNT" }
+                    require(method in setOf("CARD_TRANSFER", "INTERNET"))
+                    val account = requireAccount(bankAccountId, cash = false)
+                    val current = database.partyAccountDao().getBySyncId(party.syncId)
+                    require(current != null && !current.isDeleted) { "PARTY_MISSING" }
+                    val billSyncId = UUID.nameUUIDFromBytes(("bill:" + current.syncId + ":" + billId.trim()).toByteArray()).toString()
+                    val receiptSyncId = UUID.nameUUIDFromBytes(("bill-payment:" + current.syncId + ":" + paymentId.trim()).toByteArray()).toString()
+                    val invoice = database.clinicExpenseDao().getBySyncId(billSyncId)
+                    val expenseId = invoice?.id ?: insertExpense(ClinicExpense(
+                        category = current.title, expenseGroup = current.section, partyAccountId = current.id,
+                        amount = amount, date = billDate, subAccountName = current.name,
+                        description = "قبض " + billId.trim(), paymentMethod = "DEBT", syncId = billSyncId
+                    ))
+                    insertExpensePayment(ExpensePayment(
+                        clinicExpenseId = expenseId, partyAccountId = current.id, amount = amount, method = method,
+                        bankAccountId = account.id, date = paymentDate, note = "شناسهٔ پرداخت " + paymentId.trim(),
+                        chequeStatus = "CLEARED", syncId = receiptSyncId
+                    ))
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(saved)
         }
     }
 
@@ -3820,11 +3889,14 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * transferPartyPaymentId روی چک نگه داشته می‌شود تا وصول/برگشت/لغوِ انتقال
      * اثرش را روی دفتر طرف‌حساب برساند.
      */
-    fun transferChequeToParty(payment: Payment, party: com.example.data.PartyAccount) {
-        if (!authorizeDomain("cheques", "TRANSFER_CHEQUE_EXPENSE")) return
-        if (!canTransferCheque(payment)) return
+    fun transferChequeToParty(payment: Payment, party: com.example.data.PartyAccount, onResult: (Boolean) -> Unit = {}) {
+        if (!authorizeDomain("cheques", "TRANSFER_CHEQUE_EXPENSE") || !canPerform("expenses", StaffAction.CREATE)) { onResult(false); return }
         viewModelScope.launch {
+            val saved = try {
             repository.inTransaction {
+                val fresh = database.paymentDao().getBySyncId(payment.syncId)
+                require(fresh != null && canTransferCheque(fresh) && fresh.updatedAt == payment.updatedAt) { "ALREADY_TRANSFERRED" }
+                require(database.partyAccountDao().getBySyncId(party.syncId)?.isDeleted == false) { "PARTY_MISSING" }
                 val desc = "انتقال چک شماره ${payment.chequeNumber ?: ""} (بانک ${payment.chequeBank ?: ""}) به ${party.displayLabel}"
                 val partyPaymentId = repository.insertExpensePayment(
                     ExpensePayment(
@@ -3854,6 +3926,9 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(saved)
         }
     }
 
@@ -5837,6 +5912,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             allStaffMembers.collect { list ->
+                if (cloudStaffSession.value) return@collect
                 val staff = actingStaff.value ?: return@collect
                 val current = list.firstOrNull { it.syncId == staff.syncId && !it.isDeleted }
                 actingStaff.value = current ?: staff.copy(isDeleted = true)
@@ -6031,36 +6107,102 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun applyClinicWorkspace(session: com.example.util.Supabase.ClinicWorkspace) {
+        val wasStaff = cloudStaffSession.value
+        cloudStaffSession.value = session.staff != null
+        if (wasStaff && session.staff == null) actingStaff.value = null
+        if (session.staff != null) {
+            actingStaff.value = session.staff
+            currentUserRole.value = UserRole.fromCode(session.staff.role)
+        }
+    }
+
+    suspend fun createStaffInvitation(staff: StaffMember, email: String, policy: StaffAccessPolicy): String? {
+        if (!canManageStaff || !saveStaffPermissions(staff.syncId, policy)) return null
+        return try {
+            syncEngine.pushPending()
+            val text = com.example.util.Supabase.rpc("create_clinic_invitation", mapOf(
+                "p_staff_sync_id" to staff.syncId, "p_email" to email.trim()
+            ))
+            com.google.gson.JsonParser.parseString(text).asString
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w("DentalViewModel", "Staff invitation could not be created")
+            null
+        }
+    }
+
+    suspend fun revokeStaffAccount(staff: StaffMember): Boolean {
+        if (!canManageStaff) return false
+        return try {
+            com.example.util.Supabase.rpc("revoke_clinic_staff", mapOf("p_staff_sync_id" to staff.syncId))
+            syncEngine.pullAll()
+            true
+        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; false }
+    }
+
+    suspend fun acceptStaffInvitation(code: String): Boolean {
+        if (isGuestMode.value || com.example.util.Supabase.currentSession == null) return false
+        return try {
+            val invitation = UUID.fromString(code.trim()).toString()
+            syncEngine.pushPending()
+            if (database.pendingSyncOpDao().countOnce() != 0) return false
+            com.example.util.Supabase.rpc("accept_clinic_invitation", mapOf("p_code" to invitation))
+            viewModelScope.async {
+                bootstrapAfterLogin()
+                isAppUnlocked.value = true
+            }.await()
+            resetNavigation()
+            true
+        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; false }
+    }
+
+    private suspend fun refreshStaffRights(): Boolean {
+        if (!cloudStaffSession.value) return true
+        val scope = com.example.util.Supabase.clinicWorkspace(refresh = true)
+        val actor = scope.staff
+        if (actor == null || scope.ownerId != prefs.getString("auth_account_id", "")) {
+            actingStaff.value = actingStaff.value?.copy(isDeleted = true)
+            isAppUnlocked.value = false
+            resetNavigation()
+            return false
+        }
+        applyClinicWorkspace(scope)
+        return true
+    }
+
     suspend fun bootstrapAfterLogin(onProgress: (Float) -> Unit = {}) {
         // قفل سراسری: از اجرای همزمان bootstrap/pullAll در اثر رقابت LaunchedEffect auto-login
         // و callback بازگشت از OAuth (گوگل) یا دکمه لاگین جلوگیری می‌کند.
         bootstrapMutex.withLock {
             // اگر همین حساب قبلاً در این اجرای اپ بوت‌استرپش کامل شده، دوباره کاری نکن.
-            val resolvedAccountId = try {
-                com.example.util.Supabase.resetAccountIdCache()
-                com.example.util.Supabase.ensureAccountId()
-            } catch (e: Exception) {
-                null
-            }
-            if (resolvedAccountId != null && bootstrapCompletedForAccount == resolvedAccountId) {
+            val session = com.example.util.Supabase.clinicWorkspace(refresh = true)
+            val resolvedAccountId = session.ownerId
+            val principalBefore = getCachedAccountId()
+            val previousAccountId = prefs.getString("auth_account_id", "").orEmpty()
+            if (bootstrapCompletedForAccount == resolvedAccountId &&
+                session.userId == principalBefore && actingStaff.value?.syncId == session.staff?.syncId) {
+                applyClinicWorkspace(session)
                 onProgress(1f)
                 return@withLock
             }
 
-            // نکته‌ی حیاتیِ امنیتی: بررسی تطابق حساب و پاکسازی ایزوله در صورت تعویض حساب کاربری
-            val previousAccountId = prefs.getString("auth_account_id", "") ?: ""
-
-            // اگر کاربری با حسابی متفاوت از حساب قبلی لاگین کرده باشد، پایگاه داده محلی را به صورت کامل پاکسازی می‌کنیم
-            check(!resolvedAccountId.isNullOrBlank()) { "Sign-in is required before syncing" }
-            if (previousAccountId.isNotBlank() && previousAccountId != resolvedAccountId) {
+            // Isolate both clinic and Google identity, even when two users share the same clinic.
+            if (previousAccountId.isNotBlank() &&
+                (previousAccountId != resolvedAccountId || principalBefore.isNotBlank() && principalBefore != session.userId)) {
                 if (database.pendingSyncOpDao().countOnce() != 0) throw com.example.sync.AccountMismatchException()
                 repository.clearAllData()
                 File(appContext.filesDir, "images").deleteRecursively()
                 File(appContext.cacheDir, "camera").deleteRecursively()
                 bootstrapCompletedForAccount = null
             }
-            if (resolvedAccountId != null) {
-                prefs.edit().putString("auth_account_id", resolvedAccountId).apply()
+            prefs.edit().putString("auth_account_id", resolvedAccountId)
+                .putString("auth_principal_id", session.userId)
+                .putBoolean("auth_clinic_staff", session.staff != null).apply()
+            applyClinicWorkspace(session)
+            if (session.staff != null) {
+                val safe = session.settings ?: ClinicSettings(onboardingCompleted = true)
+                database.clinicSettingsDao().insertSettings(safe.copy(id = 1, onboardingCompleted = true))
             }
 
             // کش isGuestMode را هم بر اساس مقدار واقعی جریان همگام‌سازی نگه داریم:
@@ -6084,9 +6226,10 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             check(syncEngine.failedCollections.value.isEmpty() && syncEngine.lastError.value.isNullOrBlank()) { "Initial sync is incomplete; retry before opening records" }
-            if (repository.allTemplates.first().isEmpty()) seedReferenceData()
-            if (repository.allCalendarEvents.first().isEmpty()) seedDefaultCalendarEvents()
+            if (session.staff == null && repository.allTemplates.first().isEmpty()) seedReferenceData()
+            if (session.staff == null && repository.allCalendarEvents.first().isEmpty()) seedDefaultCalendarEvents()
             bootstrapCompletedForAccount = resolvedAccountId
+            startStaffRightsMonitor()
             onProgress(1f)
         }
     }
@@ -6196,6 +6339,8 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                 e.printStackTrace()
             }
             com.example.util.Supabase.resetAccountIdCache()
+            actingStaff.value = null
+            cloudStaffSession.value = false
             bootstrapCompletedForAccount = null
             repository.clearAllData()
             // رفع باگ: isGuestMode و flag داخل syncEngine را هم ریست می‌کنیم تا لاگین بعدی
@@ -6252,6 +6397,8 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                 } catch (e: Exception) {
                 }
                 com.example.util.Supabase.resetAccountIdCache()
+            actingStaff.value = null
+            cloudStaffSession.value = false
                 bootstrapCompletedForAccount = null
                 currentUserRole.value = com.example.feature.auth.UserRole.ASSISTANT
                 isAppUnlocked.value = false

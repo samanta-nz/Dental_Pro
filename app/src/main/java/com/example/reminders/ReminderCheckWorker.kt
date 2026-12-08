@@ -1,5 +1,6 @@
 package com.example.reminders
 
+import com.example.data.outstandingExpenseAmounts
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -68,13 +69,10 @@ class ReminderCheckWorker(context: Context, params: WorkerParameters) : Coroutin
             run {
                 val expenses = repository.allExpenses.first().filter { !it.isDeleted }
                 val expensePayments = repository.allExpensePayments.first().filter { it.countsAsPartyPayment() }
-                val paidByExpense = expensePayments.groupBy { it.clinicExpenseId }
-                    .mapValues { entry -> entry.value.sumOf { it.amount } }
-                fun isUnpaid(e: com.example.data.ClinicExpense): Boolean =
-                    (paidByExpense[e.id] ?: 0L) < e.amount
+                val unpaid = outstandingExpenseAmounts(expenses, expensePayments)
 
                 val dueSoon = expenses.filter { e ->
-                    e.date in now..in24h && isUnpaid(e) && (
+                    (e.dueDate ?: e.date) in now..in24h && (unpaid[e.id] ?: 0L) > 0L && (
                         e.expenseGroup.trim() == "SALARY" ||
                             (e.expenseGroup.trim() == "RUNNING" &&
                                 (e.subAccountName.contains("اجاره") || e.subAccountName.contains("شارژ ساختمان")))
@@ -86,7 +84,7 @@ class ReminderCheckWorker(context: Context, params: WorkerParameters) : Coroutin
                         applicationContext,
                         notificationId = "expense_due_${e.id}".hashCode(),
                         title = if (isSalary) "فردا موعد واریز حقوق: ${e.subAccountName}" else "فردا موعد پرداخت: ${e.subAccountName}",
-                        body = "مبلغ ${e.amount} — ${if (isSalary) "فیش حقوقی" else "سررسید"} ثبت‌شده در هزینه‌های مطب"
+                        body = "ماندهٔ ${unpaid[e.id]} تومان — ${if (isSalary) "فیش حقوقی" else "سررسید"} ثبت‌شده در هزینه‌های مطب"
                     )
                 }
             }

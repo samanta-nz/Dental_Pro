@@ -2,6 +2,7 @@
 
 package com.example.ui.screens
 
+import com.example.feature.auth.StaffAction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ import com.example.ui.DentalViewModel
 fun ExpensesScreen(viewModel: DentalViewModel) {
     var selectedSectionKey by rememberSaveable { mutableStateOf<String?>(null) }
     val section = selectedSectionKey?.let { PartySection.fromKey(it) }
+    androidx.activity.compose.BackHandler(enabled = section != null) { selectedSectionKey = null }
     if (section == null) {
         ExpensesHubScreen(viewModel, onOpenSection = { selectedSectionKey = it.key })
     } else {
@@ -230,12 +232,7 @@ private fun PartySectionDetailScreen(
     LaunchedEffect(section, staffMembers) {
         if (section == PartySection.SALARY) viewModel.syncSalaryParties()
     }
-    val sectionParties = (
-        if (section == PartySection.SALARY) {
-            val staffNames = staffMembers.filter { !it.isDeleted }.map { it.fullName.trim().lowercase() }.toSet()
-            sectionPartiesRaw.filter { it.name.trim().lowercase() in staffNames }
-        } else sectionPartiesRaw
-    ).sortedBy { it.name }
+    val sectionParties = sectionPartiesRaw.filterNot(PartyAccount::isDeleted).sortedBy { it.name }
 
     var showAddParty by remember { mutableStateOf(false) }
     var selectedParty by remember { mutableStateOf<PartyAccount?>(null) }
@@ -675,7 +672,10 @@ private fun AddPartyAccountDialog(
 }
 
 /** یک سطر دفتر طرف‌حساب: تاریخ، شرح، مبلغ (مثبت = فاکتور، منفی = پرداخت). */
-private data class PartyLedgerRowUi(val date: Long, val label: String, val amount: Long)
+private data class PartyLedgerRowUi(
+    val date: Long, val label: String, val amount: Long,
+    val invoice: ClinicExpense? = null, val payment: ExpensePayment? = null
+)
 
 /**
  * دفتر یک طرف حساب — فاکتورها (+) و پرداختی‌ها (−) به‌ترتیب تاریخ با ترازِ تجمعی.
@@ -706,12 +706,33 @@ private fun PartyLedgerDialog(
     var showPayslipForm by remember { mutableStateOf(false) }
     var showPayForm by remember { mutableStateOf(false) }
     var showChequePicker by remember { mutableStateOf(false) }
+    var invoiceToEdit by remember { mutableStateOf<ClinicExpense?>(null) }
+    var paymentToEdit by remember { mutableStateOf<ExpensePayment?>(null) }
+    var rowToRemove by remember { mutableStateOf<PartyLedgerRowUi?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    if (rowToRemove != null) {
+        val row = rowToRemove!!
+        AlertDialog(
+            onDismissRequest = { if (!removing) rowToRemove = null },
+            title = { Text(t("لغو سند", "Cancel record")) },
+            text = { Text(row.label) },
+            confirmButton = {
+                Button(enabled = !removing, onClick = {
+                    removing = true
+                    val done: (Boolean) -> Unit = { deleted -> removing = false; if (deleted) rowToRemove = null }
+                    if (row.invoice != null) viewModel.deleteUnpaidExpense(row.invoice, done)
+                    else row.payment?.let { viewModel.deleteExpensePayment(it, done) }
+                }) { Text(t("تأیید", "Confirm")) }
+            },
+            dismissButton = { TextButton(onClick = { rowToRemove = null }, enabled = !removing) { Text(t("انصراف", "Cancel")) } }
+        )
+    }
 
     val rows = remember(partyInvoices, partyPayments) {
         val list = mutableListOf<PartyLedgerRowUi>()
         partyInvoices.forEach { inv ->
             val invLabel = inv.invoiceNumber.ifBlank { t("فاکتور", "Invoice") }
-            list.add(PartyLedgerRowUi(inv.date, "$invLabel — ${inv.description.ifBlank { "—" }}", inv.amount))
+            list.add(PartyLedgerRowUi(inv.date, "$invLabel — ${inv.description.ifBlank { "—" }}", inv.amount, invoice = inv))
         }
         partyPayments.forEach { pay ->
             val methodLabel = when (pay.method) {
@@ -721,7 +742,7 @@ private fun PartyLedgerDialog(
                 "INTERNET" -> t("پرداخت اینترنتی", "Online")
                 else -> t("کارت به کارت", "Card")
             }
-            list.add(PartyLedgerRowUi(pay.date, "${t("پرداخت", "Payment")} ($methodLabel) — ${pay.note.ifBlank { "—" }}", -pay.amount))
+            list.add(PartyLedgerRowUi(pay.date, "${t("پرداخت", "Payment")} ($methodLabel) — ${pay.note.ifBlank { "—" }}", -pay.amount, payment = pay))
         }
         list.sortedBy { it.date }
     }
@@ -798,10 +819,10 @@ private fun PartyLedgerDialog(
                     if (isSalary) {
                         FilterChip(selected = false, onClick = { showPayslipForm = true }, label = { Text(t("فیش حقوقی", "Payslip"), fontSize = 9.5.sp) })
                     }
-                    if (!isLabOrEng && !isUtility && !isSalary) {
+                    if (!isLabOrEng && !isSalary && viewModel.canPerform("expenses", StaffAction.CREATE)) {
                         FilterChip(selected = false, onClick = { showInvoiceForm = true }, label = { Text(t("صدور فاکتور", "Invoice"), fontSize = 9.5.sp) })
                     }
-                    FilterChip(selected = false, onClick = { showPayForm = true }, label = { Text(t("ثبت پرداخت", "Pay"), fontSize = 9.5.sp) })
+                    if (viewModel.canPerform("expenses", StaffAction.CREATE)) FilterChip(selected = false, onClick = { showPayForm = true }, label = { Text(t("ثبت پرداخت", "Pay"), fontSize = 9.5.sp) })
                     if (!isUtility) {
                         FilterChip(selected = false, onClick = { showChequePicker = true }, label = { Text(t("انتقال چک", "Cheque"), fontSize = 9.5.sp) })
                     }
@@ -857,12 +878,25 @@ private fun PartyLedgerDialog(
                             fontSize = 9.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val manualPayment = r.payment?.let { it.method != "CHEQUE" && it.sourceSmsNativeId.isBlank() } == true
+                        if (viewModel.canPerform("expenses", StaffAction.EDIT) && (r.invoice != null || manualPayment)) {
+                            IconButton(onClick = { invoiceToEdit = r.invoice; paymentToEdit = r.payment }) {
+                                Icon(Icons.Default.Edit, t("ویرایش سند", "Edit record"))
+                            }
+                        }
+                        if (viewModel.canPerform("expenses", StaffAction.DELETE) &&
+                            (manualPayment || r.invoice?.let { inv -> expensePayments.none { !it.isDeleted && it.clinicExpenseId == inv.id } } == true)) {
+                            IconButton(onClick = { rowToRemove = r }) {
+                                Icon(Icons.Default.Delete, t("لغو سند", "Cancel record"))
+                            }
+                        }
                     }
                 }
 
                 // ارسال صورت‌حساب و فاکتور این طرف‌حساب — با همان مولد استاندارد اسناد
-                ExpensePartySendActionsRow(
+                if (viewModel.canPerform("expenses", StaffAction.EXPORT)) ExpensePartySendActionsRow(
                     partyName = party.displayLabel,
+                    contactPhone = party.phone,
                     expenses = partyInvoices,
                     payments = partyPayments,
                     viewModel = viewModel,
@@ -875,6 +909,12 @@ private fun PartyLedgerDialog(
         },
         dismissButton = {}
     )
+
+    invoiceToEdit?.let { EditClinicExpenseDialog(it, currency, isPersian, viewModel) { invoiceToEdit = null } }
+    paymentToEdit?.let {
+        PayPartyDialog(viewModel, party, partyInvoices, bankAccounts.filterNot(BankAccount::isDeleted),
+            isPersian, currency, it) { paymentToEdit = null }
+    }
 
     if (showInvoiceForm) {
         AddPartyInvoiceDialog(
@@ -948,11 +988,14 @@ private fun PayUtilityBillDialog(
     var payId by remember { mutableStateOf("") }
     var amountStr by remember { mutableStateOf("") }
     var billDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var payDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     var method by remember { mutableStateOf("CARD_TRANSFER") }
     var selectedAccountId by remember { mutableStateOf<Long?>(null) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(utilityIconOf(party.name), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
@@ -992,6 +1035,10 @@ private fun PayUtilityBillDialog(
                     formatDate = { viewModel.formatDate(it) }
                 )
 
+                com.example.ui.components.JalaliDateField(timestamp = payDate, onDateSelected = { payDate = it },
+                    isPersian = isPersian, label = t("تاریخ پرداخت", "Payment date"), formatDate = viewModel::formatDate)
+                if (failed) Text(t("پرداخت ذخیره نشد", "Payment was not saved"), color = MaterialTheme.colorScheme.error)
+
                 Text(t("روش پرداخت:", "Payment method:"), fontSize = 10.5.sp, color = Color.Gray)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
@@ -1000,16 +1047,16 @@ private fun PayUtilityBillDialog(
                     ).forEach { (key, labelTxt) ->
                         FilterChip(
                             selected = method == key,
-                            onClick = { method = key },
+                            onClick = { method = key; selectedAccountId = null },
                             label = { Text(labelTxt, fontSize = 10.sp) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
-                if (bankAccounts.isNotEmpty()) {
+                if (bankAccounts.any { !it.isCashFund }) {
                     Text(t("حساب بانکی کسر شونده:", "Debit bank account:"), fontSize = 10.sp, color = Color.Gray)
-                    bankAccounts.forEach { acc ->
+                    bankAccounts.filterNot { it.isCashFund }.forEach { acc ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
@@ -1035,16 +1082,16 @@ private fun PayUtilityBillDialog(
                 onClick = {
                     val amount = com.example.ui.components.parseGroupedAmount(amountStr)
                     if (amount > 0L) {
-                        val note = listOf(
-                            billId.takeIf { it.isNotBlank() }?.let { "${t("شناسه قبض", "Bill ID")}: $it" },
-                            payId.takeIf { it.isNotBlank() }?.let { "${t("شناسه پرداخت", "Payment ID")}: $it" },
-                            "${t("تاریخ قبض", "Bill date")}: ${viewModel.formatDate(billDate)}"
-                        ).filterNotNull().joinToString(" | ")
-                        viewModel.addPartyPayment(party, amount, method, selectedAccountId, date = billDate, note = note)
-                        onDismiss()
+                        saving = true
+                        failed = false
+                        viewModel.saveUtilityPayment(party, billId, payId, billDate, payDate, amount, method, selectedAccountId) { saved ->
+                            saving = false
+                            if (saved) onDismiss() else failed = true
+                        }
                     }
                 },
-                enabled = com.example.ui.components.parseGroupedAmount(amountStr) > 0L
+                enabled = !saving && billId.isNotBlank() && payId.isNotBlank() && selectedAccountId != null &&
+                    com.example.ui.components.parseGroupedAmount(amountStr) > 0L
             ) { Text(t("ثبت پرداخت قبض", "Pay bill"), fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
@@ -1158,10 +1205,9 @@ private fun PayslipDialog(
                         party,
                         net,
                         description = t("فیش حقوقی", "Payslip"),
-                        date = depositDate,
+                        dueDate = depositDate,
                         invoiceDetails = details
-                    )
-                    onDismiss()
+                    ) { saved -> if (saved) onDismiss() }
                 },
                 enabled = net > 0L
             ) { Text(t("ثبت فیش حقوقی", "Save payslip"), fontWeight = FontWeight.Bold) }
@@ -1191,6 +1237,7 @@ private fun AddPartyInvoiceDialog(
     var period by remember { mutableStateOf("") }
     var subscriptionNo by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var savingInvoice by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1271,11 +1318,15 @@ private fun AddPartyInvoiceDialog(
                                 t("سررسید", "Due") + ": " + viewModel.formatDate(dueDate)
                             ).filterNotNull().joinToString(" | ")
                         } else ""
-                        viewModel.addPartyInvoice(party, amount, desc.trim(), date = invoiceDate, invoiceDetails = details)
-                        onDismiss()
+                        savingInvoice = true
+                        viewModel.addPartyInvoice(party, amount, desc.trim(), date = invoiceDate, invoiceDetails = details,
+                            dueDate = dueDate.takeIf { isUtility }, billId = subscriptionNo.takeIf { isUtility && it.isNotBlank() }) {
+                            savingInvoice = false
+                            if (it) onDismiss()
+                        }
                     }
                 },
-                enabled = com.example.ui.components.parseGroupedAmount(amountStr) > 0L
+                enabled = !savingInvoice && com.example.ui.components.parseGroupedAmount(amountStr) > 0L
             ) { Text(t("ثبت فاکتور", "Save Invoice"), fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
@@ -1297,17 +1348,22 @@ private fun PayPartyDialog(
     bankAccounts: List<BankAccount>,
     isPersian: Boolean,
     currency: String,
+    existing: ExpensePayment? = null,
     onDismiss: () -> Unit
 ) {
     fun t(fa: String, en: String) = if (isPersian) fa else en
-    var amountStr by remember { mutableStateOf("") }
-    var method by remember { mutableStateOf("CARD_TRANSFER") }
-    var selectedAccountId by remember { mutableStateOf<Long?>(null) }
-    var selectedInvoiceId by remember { mutableStateOf<Long?>(null) } // null = پرداخت کلیِ طرف‌حساب
-    var payDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var amountStr by remember(existing?.id) { mutableStateOf(existing?.amount?.toString().orEmpty()) }
+    var method by remember(existing?.id) { mutableStateOf(existing?.method ?: "CARD_TRANSFER") }
+    var selectedAccountId by remember(existing?.id) { mutableStateOf(existing?.bankAccountId) }
+    var selectedInvoiceId by remember(existing?.id) { mutableStateOf(existing?.clinicExpenseId?.takeIf { it > 0L }) }
+    var payDate by remember(existing?.id) { mutableStateOf(existing?.date ?: System.currentTimeMillis()) }
+    var invoiceQuery by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val draftId = remember { java.util.UUID.randomUUID().toString() }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Text(t("ثبت پرداخت — ${party.displayLabel}", "Pay — ${party.displayLabel}"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
         },
@@ -1321,13 +1377,20 @@ private fun PayPartyDialog(
             ) {
                 Text(t("طرف‌حساب: ${party.displayLabel}", "Party: ${party.displayLabel}"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
 
-                Text(t("هدف پرداخت:", "Payment target:"), fontSize = 10.5.sp, color = Color.Gray)
+                Text(t("هدف پرداخت", "Payment target"), fontSize = 10.5.sp, color = Color.Gray)
+                OutlinedTextField(invoiceQuery, { invoiceQuery = it }, Modifier.fillMaxWidth(),
+                    label = { Text(t("جست‌وجوی فاکتور", "Find invoice")) }, singleLine = true)
+                invoices.firstOrNull { it.id == selectedInvoiceId }?.let {
+                    Text(it.invoiceNumber.ifBlank { it.description }, color = MaterialTheme.colorScheme.primary)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScrollCompat(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(selected = selectedInvoiceId == null, onClick = { selectedInvoiceId = null }, label = { Text(t("کلیِ طرف‌حساب", "Whole party"), fontSize = 10.sp) })
-                    invoices.take(8).forEach { inv ->
+                    invoices.asReversed().filter {
+                        it.invoiceNumber.contains(invoiceQuery, true) || it.description.contains(invoiceQuery, true)
+                    }.forEach { inv ->
                         FilterChip(
                             selected = selectedInvoiceId == inv.id,
                             onClick = { selectedInvoiceId = inv.id },
@@ -1366,7 +1429,7 @@ private fun PayPartyDialog(
                     methodOptions.forEach { (key, labelTxt) ->
                         FilterChip(
                             selected = method == key,
-                            onClick = { method = key },
+                            onClick = { if (method != key) selectedAccountId = null; method = key },
                             label = { Text(labelTxt, fontSize = 9.5.sp) },
                             modifier = Modifier.weight(1f)
                         )
@@ -1374,9 +1437,9 @@ private fun PayPartyDialog(
                 }
 
                 // نقدی → صندوق‌ها جلوتر؛ کارت/پوز → حساب‌های بانکی (صندوق هم قابل انتخاب است)
-                val pool = if (method == "CASH") {
-                    (bankAccounts.filter { it.isCashFund } + bankAccounts.filter { !it.isCashFund }).distinctBy { it.id }
-                } else bankAccounts
+                val pool = bankAccounts.filter { !it.isDeleted && it.isCashFund == (method == "CASH") }
+                if (pool.isEmpty()) Text(t("برای این روش، حساب مبدأ تعریف نشده است", "No source account for this method"), color = MaterialTheme.colorScheme.error)
+                if (failed) Text(t("پرداخت ذخیره نشد", "Payment was not saved"), color = MaterialTheme.colorScheme.error)
                 if (pool.isNotEmpty()) {
                     Text(
                         text = if (method == "CASH") t("صندوق نقدی کسر شونده:", "Debit cash fund:")
@@ -1410,16 +1473,17 @@ private fun PayPartyDialog(
                 onClick = {
                     val amount = com.example.ui.components.parseGroupedAmount(amountStr)
                     if (amount > 0L) {
-                        val inv = invoices.firstOrNull { it.id == selectedInvoiceId }
-                        if (inv != null) {
-                            viewModel.payPartyInvoice(party, inv, amount, method, selectedAccountId, date = payDate)
-                        } else {
-                            viewModel.addPartyPayment(party, amount, method, selectedAccountId, date = payDate)
+                        val invoice = invoices.firstOrNull { it.id == selectedInvoiceId }
+                        if (selectedInvoiceId != null && invoice == null) { failed = true; return@Button }
+                        saving = true
+                        failed = false
+                        viewModel.savePartyPayment(party, invoice, amount, method, selectedAccountId, payDate, existing, draftId) { saved ->
+                            saving = false
+                            if (saved) onDismiss() else failed = true
                         }
-                        onDismiss()
                     }
                 },
-                enabled = com.example.ui.components.parseGroupedAmount(amountStr) > 0L
+                enabled = !saving && selectedAccountId != null && com.example.ui.components.parseGroupedAmount(amountStr) > 0L
             ) { Text(t("ثبت پرداخت", "Pay"), fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
@@ -1470,8 +1534,7 @@ private fun PickChequeForPartyDialog(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                         onClick = {
-                            viewModel.transferChequeToParty(cheque, party)
-                            onDismiss()
+                            viewModel.transferChequeToParty(cheque, party) { saved -> if (saved) onDismiss() }
                         }
                     ) {
                         Row(
@@ -1506,250 +1569,33 @@ private fun PickChequeForPartyDialog(
 
 
 @Composable
-private fun EditClinicExpenseDialog(
-    expense: ClinicExpense,
-    currency: String,
-    isPersian: Boolean,
-    viewModel: DentalViewModel,
-    onDismiss: () -> Unit
-) {
-    fun t(fa: String, en: String) = if (isPersian) fa else en
-
-    var category by remember { mutableStateOf(expense.category) }
-    var partyName by remember { mutableStateOf(expense.subAccountName) }
-    var amountStr by remember { mutableStateOf(expense.amount.toString()) }
-    var desc by remember { mutableStateOf(expense.description) }
-    var method by remember { mutableStateOf(expense.paymentMethod) }
-
+private fun EditClinicExpenseDialog(expense: ClinicExpense, currency: String, isPersian: Boolean, viewModel: DentalViewModel, onDismiss: () -> Unit) {
+    var amount by remember(expense.id) { mutableStateOf(expense.amount.toString()) }
+    var note by remember(expense.id) { mutableStateOf(expense.description) }
+    var due by remember(expense.id) { mutableStateOf(expense.dueDate) }
+    var saving by remember { mutableStateOf(false) }
+    val value = com.example.ui.components.parseGroupedAmount(amount)
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(t("ویرایش هزینه مطب", "Edit Clinic Expense"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        },
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text(if (isPersian) "ویرایش فاکتور" else "Edit invoice") },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    label = { Text(t("عنوان طرف‌حساب", "Party title")) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = partyName,
-                    onValueChange = { partyName = it },
-                    label = { Text(t("نام طرف‌حساب", "Party name")) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                if (category.isNotBlank() || partyName.isNotBlank()) {
-                    Text(
-                        text = com.example.data.partyDisplayLabel(category, partyName),
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                OutlinedTextField(
-                    value = amountStr,
-                    onValueChange = { amountStr = it.filter(Char::isDigit) },
-                    label = { Text("${t("مبلغ", "Amount")} ($currency)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                RealTimeAmountHelper(amountStr, isPersian)
-                OutlinedTextField(
-                    value = desc,
-                    onValueChange = { desc = it },
-                    label = { Text(t("توضیحات", "Description")) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                Text(t("نحوه پرداخت:", "Payment method:"), fontSize = 11.sp, color = Color.Gray)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScrollCompat(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        "CARD_TRANSFER" to t("کارت به کارت / شبا", "Card/IBAN"),
-                        "POS" to t("کارتخوان", "POS"),
-                        "CASH" to t("نقدی", "Cash"),
-                        "CHEQUE" to t("چک", "Cheque"),
-                        "OTHER" to t("سایر", "Other")
-                    ).forEach { (key, labelTxt) ->
-                        FilterChip(
-                            selected = method == key,
-                            onClick = { method = key },
-                            label = { Text(labelTxt, fontSize = 10.sp) }
-                        )
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.ui.components.AmountInputField(amount, { amount = it }, if (isPersian) "مبلغ" else "Amount", currency, isPersian)
+                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text(if (isPersian) "شرح" else "Description") })
+                com.example.ui.components.JalaliDateField(due ?: expense.date, { due = it }, isPersian,
+                    label = if (isPersian) "سررسید" else "Due date", formatDate = viewModel::formatDate)
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val amount = amountStr.trim().toLongOrNull() ?: 0L
-                    if (amount > 0 && category.isNotBlank()) {
-                        viewModel.updateExpense(
-                            expense.copy(
-                                category = category.trim(),
-                                subAccountName = partyName.trim(),
-                                amount = amount,
-                                description = desc.trim(),
-                                paymentMethod = method
-                            )
-                        )
-                        onDismiss()
-                    }
-                },
-                enabled = (amountStr.trim().toLongOrNull() ?: 0L) > 0 && category.isNotBlank()
-            ) {
-                Text(t("ذخیره تغییرات", "Save Changes"), fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(t("انصراف", "Cancel"))
-            }
-        }
-    )
-}
-
-@Composable
-private fun PayExpenseDialog(
-    expense: ClinicExpense,
-    alreadyPaid: Long,
-    bankAccounts: List<BankAccount>,
-    isPersian: Boolean,
-    currency: String,
-    viewModel: DentalViewModel,
-    onDismiss: () -> Unit
-) {
-    fun t(fa: String, en: String) = if (isPersian) fa else en
-    val remaining = expense.amount - alreadyPaid
-    var payAmountStr by remember(expense.id) { mutableStateOf(remaining.coerceAtLeast(0L).toString()) }
-    var method by remember(expense.id) { mutableStateOf("CARD_TRANSFER") }
-    var selectedAccountId by remember(expense.id) { mutableStateOf<Long?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(t("پرداخت هزینه", "Pay Expense"), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                Text(
-                    text = "${com.example.data.partyLabelOf(expense)} — ${expense.description.ifBlank { "—" }}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = if (remaining < 0L) {
-                        t(
-                            "مبلغ کل: ${formatAmount(expense.amount)} $currency | پرداخت‌شده: ${formatAmount(alreadyPaid)} $currency | بدهکار به ما: ${formatAmount(-remaining)} $currency",
-                            "Total: ${formatAmount(expense.amount)} | Paid: ${formatAmount(alreadyPaid)} | Owes us: ${formatAmount(-remaining)} $currency"
-                        )
-                    } else {
-                        t(
-                            "مبلغ کل: ${formatAmount(expense.amount)} $currency | پرداخت‌شده: ${formatAmount(alreadyPaid)} $currency | مانده: ${formatAmount(remaining)} $currency",
-                            "Total: ${formatAmount(expense.amount)} | Paid: ${formatAmount(alreadyPaid)} | Remaining: ${formatAmount(remaining)} $currency"
-                        )
-                    },
-                    fontSize = 10.sp,
-                    color = Color.Gray
-                )
-                // هشدار اضافه‌پرداخت — ثبت مجاز است ولی کاربر باید آگاهانه انجامش دهد
-                val enteredAmount = payAmountStr.trim().toLongOrNull() ?: 0L
-                val overpay = alreadyPaid + enteredAmount - expense.amount
-                if (enteredAmount > 0L && overpay > 0L) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFF6A1B9A).copy(alpha = 0.12f)
-                    ) {
-                        Text(
-                            text = t(
-                                "این پرداخت ${formatAmount(overpay)} $currency بیشتر از مبلغ هزینه است؛ طرف‌حساب به همین اندازه به ما بدهکار می‌شود.",
-                                "This payment exceeds the expense by ${formatAmount(overpay)} $currency; the party ends up owing us that amount."
-                            ),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF6A1B9A),
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
+            Button(enabled = !saving && value > 0, onClick = {
+                saving = true
+                viewModel.updateExpense(expense.copy(amount = value, description = note, dueDate = due)) {
+                    saving = false
+                    if (it) onDismiss()
                 }
-                OutlinedTextField(
-                    value = payAmountStr, onValueChange = { payAmountStr = it.filter(Char::isDigit) },
-                    label = { Text("${t("مبلغ پرداخت", "Payment Amount")} ($currency)") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "CASH" to t("نقدی", "Cash"),
-                        "CARD_TRANSFER" to t("کارت به کارت", "Card"),
-                        "POS" to t("پوز", "POS"),
-                        "CHEQUE" to t("چک", "Cheque")
-                    ).forEach { (key, labelTxt) ->
-                        FilterChip(
-                            selected = method == key,
-                            onClick = { method = key },
-                            label = { Text(labelTxt, fontSize = 9.5.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                if (method == "CARD_TRANSFER" || method == "POS") {
-                    Text(t("حساب بانکی کسر شونده:", "Debit bank account:"), fontSize = 10.sp, color = Color.Gray)
-                    bankAccounts.forEach { acc ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (selectedAccountId == acc.id) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, if (selectedAccountId == acc.id) MaterialTheme.colorScheme.primary else Color.Transparent),
-                            onClick = { selectedAccountId = acc.id }
-                        ) {
-                            Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(acc.bankName, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                Text("${formatAmount(acc.balance)} $currency", fontSize = 10.sp, color = Color.Gray)
-                            }
-                        }
-                    }
-                }
-            }
+            }) { Text(if (isPersian) "ذخیره" else "Save") }
         },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val amount = payAmountStr.trim().toLongOrNull() ?: 0L
-                    // اضافه‌پرداخت مجاز است: طرف‌حساب بستانکار می‌شود و مانده منفی
-                    // نمایش داده می‌شود. قبلاً هر مبلغ بیشتر از مانده کلاً رد می‌شد.
-                    if (amount >= 1L) {
-                        viewModel.insertExpensePayment(
-                            ExpensePayment(
-                                clinicExpenseId = expense.id,
-                                amount = amount,
-                                method = method,
-                                bankAccountId = if (method == "CASH" || method == "CHEQUE") null else selectedAccountId,
-                                note = t("پرداخت دستی هزینه: ${com.example.data.partyLabelOf(expense)}", "Manual expense payment: ${com.example.data.partyLabelOf(expense)}")
-                            )
-                        )
-                        onDismiss()
-                    }
-                },
-                enabled = (payAmountStr.trim().toLongOrNull() ?: 0L) >= 1L
-            ) { Text(t("ثبت پرداخت", "Pay"), fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(t("انصراف", "Cancel")) }
-        }
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(if (isPersian) "انصراف" else "Cancel") } }
     )
 }
 

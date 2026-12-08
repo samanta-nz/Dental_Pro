@@ -46,7 +46,7 @@ fun AuthScreen(viewModel: DentalViewModel, onUnlocked: () -> Unit) {
             val session = checkNotNull(Supabase.currentSession) { "Google sign-in is required" }
             val user = try { Supabase.currentUser() } catch (e: Exception) {
                 // Offline access requires a previously verified account on this exact device.
-                if (session.userId == viewModel.getCachedAccountId() && viewModel.isProfileSetupComplete()) null else throw e
+                if (session.userId == viewModel.getCachedAccountId() && viewModel.isProfileSetupComplete() && viewModel.canUseOfflineOwnerProfile()) null else throw e
             }
             if (user != null) {
                 check(user.emailVerified) { t("حساب گوگل تأیید نشده است.", "Google account is not verified.") }
@@ -66,7 +66,7 @@ fun AuthScreen(viewModel: DentalViewModel, onUnlocked: () -> Unit) {
             }
             awaitingGoogle = false
             viewModel.loadRestoredRolePins()
-            if (viewModel.hasDoctorPinConfigured() || viewModel.hasPinConfigured(UserRole.ASSISTANT)) {
+            if (!viewModel.usesCloudStaffAccount() && (viewModel.hasDoctorPinConfigured() || viewModel.hasPinConfigured(UserRole.ASSISTANT))) {
                 needsLock = true
             } else {
                 viewModel.setUserRole(UserRole.DOCTOR)

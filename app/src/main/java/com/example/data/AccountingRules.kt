@@ -42,3 +42,32 @@ fun Payment.isCashReceipt(): Boolean =
     isEffectivelyPaid && (type != "CHEQUE" || chequeStatus == "CLEARED")
 
 fun String.isBankTransferMethod(): Boolean = this in setOf("CARD", "CARD_TRANSFER", "INTERNET")
+
+
+fun unbilledMaintenance(expenses: List<ClinicExpense>, maintenance: List<EquipmentMaintenance>): List<EquipmentMaintenance> {
+    val linked = expenses.filterNot(ClinicExpense::isDeleted)
+    val ids = linked.mapNotNull(ClinicExpense::maintenanceId).toSet()
+    val syncIds = linked.map(ClinicExpense::maintenanceSyncId).filter(String::isNotBlank).toSet()
+    return maintenance.filter { !it.isDeleted && it.id !in ids && it.syncId !in syncIds }
+}
+
+fun outstandingExpenseAmounts(expenses: List<ClinicExpense>, payments: List<ExpensePayment>): Map<Long, Long> {
+    val invoices = expenses.filterNot(ClinicExpense::isDeleted)
+    val eligible = payments.filter(ExpensePayment::countsAsPartyPayment)
+    val direct = eligible.filter { it.clinicExpenseId > 0L }.groupBy(ExpensePayment::clinicExpenseId)
+        .mapValues { (_, rows) -> rows.sumOf(ExpensePayment::amount) }
+    val credit = eligible.filter { it.clinicExpenseId == 0L && it.partyAccountId != null }.groupBy { it.partyAccountId!! }
+        .mapValues { (_, rows) -> rows.sumOf(ExpensePayment::amount) }.toMutableMap()
+    for (invoice in invoices) {
+        val party = invoice.partyAccountId ?: continue
+        val excess = ((direct[invoice.id] ?: 0L) - invoice.amount).coerceAtLeast(0L)
+        if (excess > 0L) credit[party] = Math.addExact(credit[party] ?: 0L, excess)
+    }
+    return invoices.sortedWith(compareBy<ClinicExpense> { it.dueDate ?: it.date }.thenBy { it.id }).associate { invoice ->
+        val due = (invoice.amount - (direct[invoice.id] ?: 0L)).coerceAtLeast(0L)
+        val party = invoice.partyAccountId
+        val allocated = if (party == null) 0L else minOf(due, (credit[party] ?: 0L).coerceAtLeast(0L))
+        if (party != null && allocated > 0L) credit[party] = credit.getValue(party) - allocated
+        invoice.id to due - allocated
+    }
+}

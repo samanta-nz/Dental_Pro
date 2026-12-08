@@ -1,5 +1,6 @@
 package com.example.util
 
+import kotlinx.coroutines.sync.withLock
 import android.content.Context
 import android.util.Log
 import com.google.gson.Gson
@@ -99,6 +100,63 @@ object Supabase {
         val emailVerified: Boolean,
         /** آدرس عکس پروفایل گوگل‌اکانت (user_metadata.avatar_url / picture) — برای لود اولیهٔ آواتار. */
         val avatarUrl: String = ""
+    )
+
+    data class ClinicWorkspace(
+        val userId: String,
+        val ownerId: String,
+        val staff: com.example.data.StaffMember? = null,
+        val settings: com.example.data.ClinicSettings? = null,
+        val legacySchema: Boolean = false
+    )
+
+    @Volatile private var cachedWorkspace: ClinicWorkspace? = null
+    val isStaffWorkspace: Boolean get() = cachedWorkspace?.staff != null
+    private val workspaceLock = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun clinicWorkspace(refresh: Boolean = false): ClinicWorkspace = workspaceLock.withLock {
+        val userId = ensureAccountId()
+        val cached = cachedWorkspace?.takeIf { it.userId == userId }
+        if (!refresh && cached != null) return@withLock cached
+        val row = try {
+            JsonParser.parseString(rpc("get_clinic_workspace")).asJsonObject
+        } catch (e: SupabaseApiException) {
+            if (e.errorCode != "PGRST202" && e.status != 404) throw e
+            if (cached?.staff != null || appContext.getSharedPreferences("dental_pro_prefs", Context.MODE_PRIVATE)
+                    .getBoolean("auth_clinic_staff", false)) throw com.example.sync.AccountMismatchException()
+            return@withLock ClinicWorkspace(userId,userId,legacySchema = true).also { cachedWorkspace = it }
+        }
+        fun field(obj: JsonObject, key: String) = obj.get(key)?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        val owner = field(row, "ownerId")
+        require(owner.isNotBlank()) { "Clinic workspace is missing" }
+        val staff = row.getAsJsonObject("staff")?.let {
+            com.example.data.StaffMember(fullName = field(it,"fullName"), role = field(it,"role"),
+                syncId = field(it,"syncId"), accessPolicy = field(it,"accessPolicy"), ownerId = owner, accountUserId = userId)
+        }
+        require(staff != null || owner == userId) { "Clinic membership is missing" }
+        val settings = row.getAsJsonObject("settings")?.let {
+            val opening = field(it,"openingMinute").toIntOrNull() ?: 0
+            val closing = field(it,"closingMinute").toIntOrNull() ?: 1440
+            com.example.data.ClinicSettings(
+                clinicName = field(it,"clinicName"), doctorName = field(it,"doctorName"),
+                workingDays = field(it,"workingDays").ifBlank { "0,1,2,3,4,5" },
+                openingMinute = opening, closingMinute = closing,
+                activeDoctorSyncId = field(it,"activeDoctorSyncId"), onboardingCompleted = true
+            )
+        }
+        ClinicWorkspace(userId, owner, staff, settings).also { cachedWorkspace = it }
+    }
+
+    suspend fun ensureClinicId(): String = clinicWorkspace().ownerId
+
+    private val v703Fields = mapOf(
+        "appointments" to setOf("plannedTreatmentSyncIds", "doctorSyncId"),
+        "payments" to setOf("installmentSyncId", "settledAt"),
+        "clinic_expenses" to setOf("dueDate"),
+        "clinic_settings" to setOf("openingMinute", "closingMinute"),
+        "staff_members" to setOf("accessPolicy", "accountUserId"),
+        "audit_events" to setOf("actorStaffSyncId"),
+        "party_accounts" to setOf("staffSyncId")
     )
 
     class SupabaseApiException(
@@ -240,6 +298,7 @@ object Supabase {
         if (session == null) com.example.security.SecureSecretStore.remove(appContext, "supabase_session")
         else com.example.security.SecureSecretStore.put(appContext, "supabase_session", gson.toJson(session))
         currentSession = session
+        if (currentAccountId != session?.userId) cachedWorkspace = null
         currentAccountId = session?.userId
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
     }
@@ -544,8 +603,9 @@ object Supabase {
         conflictColumn: String = "sync_id"
     ) {
         val ownerId = try {
-            ensureAccountId()
+            if (table == TABLE_USERS) ensureAccountId() else ensureClinicId()
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException || e is com.example.sync.AccountMismatchException) throw e
             throw SupabaseApiException(401, null, "برای سینک باید وارد حساب شوید")
         }
         val originalOwner = camelPayload["ownerId"] as? String
@@ -553,6 +613,11 @@ object Supabase {
         val payload = camelPayload.toMutableMap()
         payload["ownerId"] = ownerId
         payload["syncId"] = recordSyncId
+        if (table != TABLE_USERS && clinicWorkspace().legacySchema) {
+            v703Fields[table].orEmpty().forEach(payload::remove)
+        }
+        // Account links are changed only by the invitation RPCs. Devices never push cached identities.
+        if (table == TABLE_STAFF_MEMBERS) payload.remove("accountUserId")
 
         val body = JsonObject().apply {
             for ((k, v) in payload) add(toSnakeCase(k), gson.toJsonTree(v))
@@ -561,16 +626,19 @@ object Supabase {
             executeBody(Request.Builder()
                 .url("$SUPABASE_URL/rest/v1/$table?on_conflict=$conflictColumn")
                 .headers(buildHeaders(token))
-                .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                .header("Prefer", if (table == TABLE_AUDIT_EVENTS) "resolution=ignore-duplicates,return=minimal" else "resolution=merge-duplicates,return=minimal")
                 .post(body.toString().jsonBody()).build())
         }
     }
 
     /** یک صفحه از جدول را می‌خواند (مرتب بر اساس sync_id صعودی). */
     suspend fun fetchPage(table: String, offset: Int, limit: Int = 1000): JsonArray = withAuth { token ->
+        if (table == TABLE_CLINIC_SETTINGS && isStaffWorkspace) return@withAuth JsonArray()
+        val ownerFilter = if (table in setOf(TABLE_USERS, TABLE_APP_UPDATES)) "" else
+            "&owner_id=eq." + URLEncoder.encode(ensureClinicId(), "UTF-8")
         val text = executeBody(
             Request.Builder()
-                .url("$SUPABASE_URL/rest/v1/$table?select=*&order=sync_id.asc&limit=$limit&offset=$offset")
+                .url("$SUPABASE_URL/rest/v1/$table?select=*&order=sync_id.asc&limit=$limit&offset=$offset$ownerFilter")
                 .headers(buildHeaders(token))
                 .get()
                 .build()
@@ -621,6 +689,7 @@ object Supabase {
     /** باطل‌کردن کش شناسه‌ی حساب — هنگام خروج/تعویض حساب صدا زده می‌شود. */
     fun resetAccountIdCache() {
         currentAccountId = null
+        cachedWorkspace = null
     }
 
     suspend fun deleteRow(table: String, recordSyncId: String) = withAuth { token ->
@@ -666,7 +735,7 @@ object Supabase {
     ): String? = withContext(Dispatchers.IO) {
         try {
             if (!localFile.exists() || localFile.length() == 0L) return@withContext null
-            val uid = ensureAccountId()
+            val uid = ensureClinicId()
             val expectedOwner = appContext.getSharedPreferences("dental_pro_prefs", Context.MODE_PRIVATE).getString("auth_account_id", "").orEmpty()
             if (expectedOwner.isNotBlank() && expectedOwner != uid) throw com.example.sync.AccountMismatchException()
             val ext = localFile.extension.ifBlank {

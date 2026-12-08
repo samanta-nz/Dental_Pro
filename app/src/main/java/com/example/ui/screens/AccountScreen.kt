@@ -79,6 +79,38 @@ fun AccountScreen(
 
     fun t(fa: String, en: String) = if (isPersian) fa else en
 
+    val signedInStaff by viewModel.signedInStaff.collectAsStateWithLifecycle()
+    var showJoin by remember { mutableStateOf(false) }
+    var inviteCode by remember { mutableStateOf("") }
+    var joining by remember { mutableStateOf(false) }
+    var joinError by remember { mutableStateOf(false) }
+    if (showJoin) AlertDialog(
+        onDismissRequest = { if (!joining) showJoin = false },
+        title = { Text(t("پیوستن به مطب", "Join a clinic")) },
+        text = {
+            Column {
+                Text(t("کد دعوت را با حساب گوگلی که مدیر مطب برای آن دعوت صادر کرده وارد کنید.",
+                    "Use the code with the Google account that received the clinic invitation."))
+                OutlinedTextField(inviteCode, { inviteCode = it.trim().take(36); joinError = false },
+                    singleLine = true, label = { Text(t("کد دعوت", "Invitation code")) })
+                if (joinError) Text(t("پیوستن تأیید نشد. کد، حساب گوگل و صف همگام‌سازی را بررسی کنید.",
+                    "Joining failed. Check the code, Google account, and sync queue."), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            Button(enabled = inviteCode.length == 36 && !joining, onClick = {
+                joining = true
+                scope.launch {
+                    val ok = viewModel.acceptStaffInvitation(inviteCode)
+                    joining = false
+                    joinError = !ok
+                    if (ok) showJoin = false
+                }
+            }) { Text(t("پیوستن", "Join")) }
+        },
+        dismissButton = { TextButton(enabled = !joining, onClick = { showJoin = false }) { Text(t("انصراف", "Cancel")) } }
+    )
+
     // Fetch user details from Supabase Auth
     LaunchedEffect(Unit) {
         try {
@@ -125,6 +157,14 @@ fun AccountScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (Supabase.currentSession != null && !viewModel.usesCloudStaffAccount()) {
+                TextButton(onClick = { inviteCode = ""; joinError = false; showJoin = true }) {
+                    Text(t("پیوستن به مطب با کد دعوت", "Join using an invitation"))
+                }
+            } else if (signedInStaff != null) {
+                Text(t("کاربر مطب", "Clinic member") + " • " + signedInStaff?.fullName.orEmpty())
+            }
+
             // User Profile Card (شامل لمس طولانی برای ویرایش آواتار + لیست پرسنل زیر سطر پزشک)
             val allStaffMembers by viewModel.allStaffMembers.collectAsStateWithLifecycle()
             var showEditProfileDialog by remember { mutableStateOf(false) }

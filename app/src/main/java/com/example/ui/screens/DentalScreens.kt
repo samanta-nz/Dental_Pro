@@ -7764,6 +7764,9 @@ fun VendorsScreen(viewModel: DentalViewModel) {
     var vendorToPay by remember { mutableStateOf<com.example.data.Vendor?>(null) }
     var vendorPayAmountStr by remember { mutableStateOf("") }
     var vendorPayNote by remember { mutableStateOf("") }
+    var vendorPayAccount by remember { mutableStateOf<Long?>(null) }
+    var savingVendorPayment by remember { mutableStateOf(false) }
+    val vendorBankAccounts by viewModel.bankAccounts.collectAsStateWithLifecycle()
     var vendorToDetail by remember { mutableStateOf<com.example.data.Vendor?>(null) }
 
     val context = LocalContext.current
@@ -8041,6 +8044,7 @@ fun VendorsScreen(viewModel: DentalViewModel) {
                                     vendorToPay = vendor
                                     vendorPayAmountStr = ""
                                     vendorPayNote = ""
+                                    vendorPayAccount = null
                                 }) {
                                     Icon(Icons.Default.Payment, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(2.dp))
@@ -8093,6 +8097,13 @@ fun VendorsScreen(viewModel: DentalViewModel) {
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
+                    Text(if (isPersian) "حساب بانکی مبدأ" else "Source bank account")
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        vendorBankAccounts.filter { !it.isDeleted && !it.isCashFund }.forEach { account ->
+                            FilterChip(vendorPayAccount == account.id, onClick = { vendorPayAccount = account.id }, label = { Text(account.bankName) })
+                        }
+                    }
                     OutlinedTextField(
                         value = vendorPayNote,
                         onValueChange = { vendorPayNote = it },
@@ -8107,11 +8118,14 @@ fun VendorsScreen(viewModel: DentalViewModel) {
                     onClick = {
                         val amt = vendorPayAmountStr.toEnglishLongOrNull() ?: 0L
                         if (amt > 0L) {
-                            viewModel.payVendor(vendor, amt, vendorPayNote)
-                            vendorToPay = null
+                            savingVendorPayment = true
+                            viewModel.payVendor(vendor, amt, vendorPayNote, vendorPayAccount) {
+                                savingVendorPayment = false
+                                if (it) vendorToPay = null
+                            }
                         }
                     },
-                    enabled = vendorPayAmountStr.toEnglishLongOrNull()?.let { it > 0L } == true
+                    enabled = !savingVendorPayment && vendorPayAccount != null && (vendorPayAmountStr.toEnglishLongOrNull() ?: 0L) > 0L
                 ) {
                     Text(if (isPersian) "ثبت پرداخت" else "Save Payment", fontWeight = FontWeight.Bold)
                 }

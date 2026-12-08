@@ -500,6 +500,10 @@ private fun StaffPermissionsDialog(viewModel: DentalViewModel, staff: StaffMembe
     }
     var pin by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+    var invitation by remember { mutableStateOf<String?>(null) }
+    var cloudLinked by remember(staff.syncId, staff.accountUserId) { mutableStateOf(staff.accountUserId.isNotBlank()) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var error by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     AlertDialog(
@@ -515,6 +519,36 @@ private fun StaffPermissionsDialog(viewModel: DentalViewModel, staff: StaffMembe
                     singleLine = true,
                 )
                 Text(if (fa) "پین شخصی باید ۶ تا ۱۲ رقم باشد." else "Use 6 to 12 digits for a personal PIN.")
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(if (fa) "دسترسی با حساب گوگل پرسنل" else "Access with a staff Google account", fontWeight = FontWeight.Bold)
+                OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(),
+                    label = { Text(if (fa) "ایمیل گوگل پرسنل" else "Staff Google email") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), singleLine = true)
+                TextButton(enabled = email.contains('@') && !saving, onClick = {
+                    saving = true
+                    error = false
+                    scope.launch {
+                        invitation = viewModel.createStaffInvitation(staff, email, policy)
+                        error = invitation == null
+                        saving = false
+                    }
+                }) { Text(if (fa) "ایجاد کد دعوت" else "Create invitation") }
+                invitation?.let { code ->
+                    OutlinedTextField(code, {}, Modifier.fillMaxWidth(), readOnly = true,
+                        label = { Text(if (fa) "کد دعوت ۴۸ ساعته" else "48-hour invitation code") })
+                    TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(code)) }) {
+                        Text(if (fa) "کپی کد دعوت" else "Copy invitation code")
+                    }
+                }
+                if (cloudLinked) TextButton(enabled = !saving, onClick = {
+                    saving = true
+                    scope.launch {
+                        val ok = viewModel.revokeStaffAccount(staff)
+                        if (ok) cloudLinked = false
+                        error = !ok
+                        saving = false
+                    }
+                }) { Text(if (fa) "لغو دسترسی این حساب به مطب" else "Revoke this account's clinic access") }
                 StaffModule.entries.forEach { module ->
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     Text(if (fa) module.titleFa else module.titleEn, fontWeight = FontWeight.Bold)

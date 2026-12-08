@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.feature.auth.StaffAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.compose.foundation.background
@@ -77,6 +79,27 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
     val allExpensePayments by viewModel.allExpensePayments.collectAsStateWithLifecycle()
 
     var showInstallmentsDialog by remember { mutableStateOf(false) }
+    var restrictPeriod by rememberSaveable { mutableStateOf(false) }
+    val today = java.time.LocalDate.now()
+    val zone = java.time.ZoneId.systemDefault()
+    var fromDate by rememberSaveable { mutableStateOf(today.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()) }
+    var thruDate by rememberSaveable { mutableStateOf(today.atStartOfDay(zone).toInstant().toEpochMilli()) }
+    val firstDay = java.time.Instant.ofEpochMilli(fromDate).atZone(zone).toLocalDate()
+    val lastDay = java.time.Instant.ofEpochMilli(thruDate).atZone(zone).toLocalDate()
+    val validRange = !restrictPeriod || firstDay <= lastDay
+    val rangeStart = firstDay.atStartOfDay(zone).toInstant().toEpochMilli()
+    val rangeStop = lastDay.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    fun included(time: Long) = !restrictPeriod || time in rangeStart until rangeStop
+    val period = if (restrictPeriod) viewModel.formatDate(fromDate) + " – " + viewModel.formatDate(thruDate)
+        else if (isPersian) "کل دوره" else "All time"
+    val periodReceipts = allPayments.filter { it.isCashReceipt() && included(it.receiptDate) }.map { it.copy(date = it.receiptDate) }
+    val periodExpenses = clinicExpenses.filter { !it.isDeleted && included(it.date) }
+    val periodMaintenance = unbilledMaintenance(clinicExpenses, maintenanceList).filter { included(it.date) }
+    val periodDisbursements = allExpensePayments.filter {
+        it.countsAsPartyPayment() && (it.method != "CHEQUE" || it.chequeStatus == "CLEARED") && included(it.date)
+    }
+    val billedRevenue = allTreatments.filter { included(it.date) }.sumOf { it.billedCost }
+
 
     fun patientNameOf(id: Long) = patients.firstOrNull { it.id == id }?.name ?: "—"
     fun patientPhoneOf(id: Long) = patients.firstOrNull { it.id == id }?.phone
@@ -98,17 +121,17 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
     val personRows = (personDocs.keys + profilesByName.keys).sorted().map { name ->
         ReportGenerators.PersonBalanceRow(name, personSignedBalance(name, personDocs, profilesByName[name]))
     }
-    val reports = remember(patients, allTreatments, allPayments, vendors, labOrders, maintenanceList, clinicExpenses, allExpensePayments, personalTransactions, childrenExpenses, bankAccounts, appointments, allInstallments, personRows) {
+    val reports = remember(patients, allTreatments, allPayments, vendors, labOrders, maintenanceList, clinicExpenses, allExpensePayments, personalTransactions, childrenExpenses, bankAccounts, appointments, allInstallments, personRows, period, periodReceipts, periodExpenses, periodMaintenance, periodDisbursements, billedRevenue, isPersian) {
         listOf(
             ReportEntry("installments", if (isPersian) "سررسید و تاخیر اقساط" else "Installments & Due/Delay Notices", if (isPersian) "لیست تمام اقساط سیو شده + ارسال سررسید و تاخیر به بیمار" else "Saved installments list with SMS/WhatsApp reminders", Icons.Default.Schedule) { c ->
                 File(c.androidContext.cacheDir, "dummy")
             },
             ReportEntry("income", if (isPersian) "گزارش درآمد دوره‌ای" else "Period Income Report", if (isPersian) "همه پرداخت‌های ثبت‌شده" else "All recorded payments", Icons.Default.TrendingUp) { c ->
-                ReportGenerators.periodIncomeReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", allPayments.filter { it.isEffectivelyPaid }, c.dateFmt, c.amountFmt, ::patientNameOf)
+                ReportGenerators.periodIncomeReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, period, periodReceipts, c.dateFmt, c.amountFmt, ::patientNameOf)
             },
-            ReportEntry("debtors", if (isPersian) "گزارش مطالبات معوق" else "Outstanding Debtors", if (isPersian) "بیماران بدهکار به ترتیب مبلغ" else "Debtor patients by amount", Icons.Default.MoneyOff) { c ->
+            ReportEntry("debtors", if (isPersian) "گزارش ماندهٔ قطعی بیماران" else "Patient receivables", if (isPersian) "بیماران بدهکار به ترتیب مبلغ" else "Debtor patients by amount", Icons.Default.MoneyOff) { c ->
                 val debtors = patients.map { p ->
-                    val cost = allTreatments.filter { it.patientId == p.id }.sumOf { it.netCost }
+                    val cost = allTreatments.filter { it.patientId == p.id }.sumOf { it.billedCost }
                     val paid = allPayments.postedTotalFor(p.id)
                     Triple(p.name, p.phone, cost - paid)
                 }.filter { it.third > 0 }
@@ -117,14 +140,14 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
             ReportEntry("cheques", if (isPersian) "گزارش چک‌ها" else "Cheques Report", if (isPersian) "در جریان، پاس‌شده و برگشتی" else "Pending, cleared & bounced", Icons.Default.ConfirmationNumber) { c ->
                 ReportGenerators.chequesReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, allPayments.filter { it.type == "CHEQUE" }, c.dateFmt, c.amountFmt, ::patientNameOf)
             },
-            ReportEntry("profit_loss", if (isPersian) "گزارش سود و زیان" else "Profit & Loss", if (isPersian) "درآمد در برابر هزینه‌های مطب" else "Clinic income vs expenses", Icons.Default.Assessment) { c ->
-                val income = allPayments.postedTotal()
-                ReportGenerators.profitLossReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", income, clinicExpenses, maintenanceList.sumOf { it.cost }, c.amountFmt)
+            ReportEntry("profit_loss", if (isPersian) "سود و زیان تعهدی" else "Accrual profit and loss", if (isPersian) "درآمد در برابر هزینه‌های مطب" else "Clinic income vs expenses", Icons.Default.Assessment) { c ->
+                ReportGenerators.profitLossReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency,
+                    period, billedRevenue, periodExpenses, periodMaintenance.sumOf { it.cost }, c.amountFmt)
             },
-            ReportEntry("tax", if (isPersian) "خلاصه مالیاتی سالانه" else "Annual Tax Summary", if (isPersian) "جهت ارائه به حسابدار" else "For your accountant", Icons.Default.Gavel) { c ->
-                val byMonth = allPayments.filter { it.isEffectivelyPaid }.groupBy { c.dateFmt(it.date).take(7) }.mapValues { it.value.sumOf { p -> p.amount } }
-                val totalExpense = clinicExpenses.sumOf { it.amount } + maintenanceList.sumOf { it.cost }
-                ReportGenerators.taxSummaryReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", byMonth.toList(), totalExpense, c.amountFmt)
+            ReportEntry("tax", if (isPersian) "خلاصه دریافت و پرداخت برای حسابدار" else "Cash summary for accounting", if (isPersian) "جهت ارائه به حسابدار" else "For your accountant", Icons.Default.Gavel) { c ->
+                val byMonth = periodReceipts.groupBy { c.dateFmt(it.date).take(7) }.mapValues { it.value.sumOf(Payment::amount) }
+                ReportGenerators.taxSummaryReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency,
+                    period, byMonth.toSortedMap().toList(), periodDisbursements.sumOf(ExpensePayment::amount), c.amountFmt)
             },
             ReportEntry("bank", if (isPersian) "گزارش حساب‌های بانکی" else "Bank Accounts", if (isPersian) "موجودی هر حساب" else "Balance per account", Icons.Default.AccountBalance) { c ->
                 ReportGenerators.bankAccountsReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, bankAccounts, c.amountFmt)
@@ -155,20 +178,35 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
                 }
                 ReportGenerators.vendorsReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, vendorRows, c.amountFmt)
             },
-            ReportEntry("dashboard", if (isPersian) "گزارش جامع ماهانه مطب" else "Monthly Dashboard Report", if (isPersian) "خلاصه یک‌صفحه‌ای کل مطب" else "One-page clinic summary", Icons.Default.Dashboard) { c ->
-                val income = allPayments.postedTotal()
-                val expense = clinicExpenses.sumOf { it.amount } + maintenanceList.sumOf { it.cost }
+            ReportEntry("dashboard", if (isPersian) "خلاصه دورهٔ مطب" else "Clinic period summary", if (isPersian) "خلاصه یک‌صفحه‌ای کل مطب" else "One-page clinic summary", Icons.Default.Dashboard) { c ->
+                val income = periodReceipts.sumOf(Payment::amount)
+                val expense = periodDisbursements.sumOf(ExpensePayment::amount)
                 val debt = patients.sumOf { p ->
-                    val cost = allTreatments.filter { it.patientId == p.id }.sumOf { it.netCost }
+                    val cost = allTreatments.filter { it.patientId == p.id }.sumOf { it.billedCost }
                     val paid = allPayments.postedTotalFor(p.id)
                     maxOf(0L, cost - paid)
                 }
-                ReportGenerators.monthlyDashboardReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", income, expense, debt, appointments.size, patients.size, c.amountFmt)
+                ReportGenerators.monthlyDashboardReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, period, income, expense, debt, appointments.count { !it.isDeleted && it.status != "CANCELED" && included(it.date) }, patients.size, c.amountFmt)
             }
         )
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        FilterChip(restrictPeriod, onClick = { restrictPeriod = !restrictPeriod },
+            label = { Text(if (isPersian) "بازهٔ گزارش‌های مالی" else "Financial report period") })
+        if (restrictPeriod) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    com.example.ui.components.JalaliDateField(fromDate, { fromDate = it }, isPersian,
+                        label = if (isPersian) "از تاریخ" else "From", formatDate = ::dateFmt)
+                }
+                Column(Modifier.weight(1f)) {
+                    com.example.ui.components.JalaliDateField(thruDate, { thruDate = it }, isPersian,
+                        label = if (isPersian) "تا تاریخ" else "Through", formatDate = ::dateFmt)
+                }
+            }
+            if (!validRange) Text(if (isPersian) "تاریخ پایان پیش از شروع است" else "End date is earlier than the start", color = MaterialTheme.colorScheme.error)
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "Back")
@@ -192,7 +230,7 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
                 fun runGenerate(asImage: Boolean) {
                     if (report.id == "installments") {
                         showInstallmentsDialog = true
-                    } else if (!isGenerating) {
+                    } else if (!isGenerating && validRange && viewModel.canPerform("reports", StaffAction.EXPORT)) {
                         scope.launch {
                             isGenerating = true
                             try {
@@ -288,7 +326,7 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
                                 if (isPersian) "اشتراک‌گذاری گزارش تصویری" else "Share image report"
                             )
                             generatedFile = null
-                        } else if (!isGenerating) {
+                        } else if (!isGenerating && validRange && viewModel.canPerform("reports", StaffAction.EXPORT)) {
                             scope.launch {
                                 isGenerating = true
                                 try {

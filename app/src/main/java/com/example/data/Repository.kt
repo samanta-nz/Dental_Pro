@@ -378,8 +378,17 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
     val allMaintenance: Flow<List<EquipmentMaintenance>> = database.equipmentMaintenanceDao().getAllMaintenance()
     suspend fun insertMaintenance(maintenance: EquipmentMaintenance): Long = 
         database.equipmentMaintenanceDao().insertMaintenance(maintenance).also { enqueueSyncOp("equipment_maintenance", maintenance.syncId, "UPSERT") }
-    suspend fun deleteMaintenance(maintenance: EquipmentMaintenance) = 
-        database.equipmentMaintenanceDao().deleteMaintenance(maintenance).also { enqueueSyncOp("equipment_maintenance", maintenance.syncId, "DELETE") }
+    suspend fun deleteMaintenance(maintenance: EquipmentMaintenance) = database.withTransaction {
+        val invoices = database.clinicExpenseDao().getAllList()
+            .filter { it.maintenanceSyncId == maintenance.syncId || it.maintenanceSyncId.isBlank() && it.maintenanceId == maintenance.id }
+        for (invoice in invoices) {
+            val payments = database.expensePaymentDao().getPaymentsForExpenseOnce(invoice.id)
+            if (payments.isEmpty()) deleteExpense(invoice)
+            else updateExpense(invoice.copy(maintenanceId = null, maintenanceSyncId = "", updatedAt = System.currentTimeMillis()))
+        }
+        database.equipmentMaintenanceDao().deleteMaintenance(maintenance)
+        enqueueSyncOp("equipment_maintenance", maintenance.syncId, "DELETE")
+    }
 
     // Clinic Expenses — در مدل طرف‌حساب، هر رکورد یک «فاکتور» (بدهی ما) است.
     val allExpenses: Flow<List<ClinicExpense>> = database.clinicExpenseDao().getAllExpenses()
@@ -396,8 +405,9 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
         )
     }
 
-    suspend fun insertExpense(expense: ClinicExpense): Long {
+    suspend fun insertExpense(expense: ClinicExpense): Long = database.withTransaction {
         require(expense.amount >= 0L) { "Expense amount must not be negative" }
+        if (expense.id == 0L) database.clinicExpenseDao().getBySyncId(expense.syncId)?.let { return@withTransaction it.id }
         val numbered = assignInvoiceNumber(expense)
         val enriched = numbered.copy(
             labOrderSyncId = labOrderSyncIdOf(numbered.labOrderId),
@@ -405,7 +415,7 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
             maintenanceSyncId = maintenanceSyncIdOf(numbered.maintenanceId),
             partyAccountSyncId = partyAccountSyncIdOf(numbered.partyAccountId)
         )
-        return database.clinicExpenseDao().insertExpense(enriched).also { enqueueSyncOp("clinic_expenses", enriched.syncId, "UPSERT") }
+        database.clinicExpenseDao().insertExpense(enriched).also { enqueueSyncOp("clinic_expenses", enriched.syncId, "UPSERT") }
     }
     suspend fun updateExpense(expense: ClinicExpense) {
         require(expense.amount >= 0L) { "Expense amount must not be negative" }
@@ -439,6 +449,12 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
 
     suspend fun insertExpensePayment(payment: ExpensePayment): Long = database.withTransaction {
         require(payment.amount >= 0L) { "Expense payment must not be negative" }
+        if (payment.id == 0L) {
+            database.expensePaymentDao().getBySyncId(payment.syncId)?.let { existing ->
+                require(existing.amount == payment.amount && existing.clinicExpenseId == payment.clinicExpenseId) { "DUPLICATE_REFERENCE" }
+                return@withTransaction existing.id
+            }
+        }
         val old = payment.id.takeIf { it != 0L }?.let { database.expensePaymentDao().getExpensePaymentById(it) }
         reconcileSignedBankImpact(
             oldBankId = old?.bankAccountId,

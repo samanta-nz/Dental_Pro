@@ -40,6 +40,7 @@ import com.example.ui.DentalViewModel
 @Composable
 fun ExpensePartySendActionsRow(
     partyName: String,
+    contactPhone: String,
     expenses: List<ClinicExpense>,
     payments: List<ExpensePayment>,
     viewModel: DentalViewModel,
@@ -48,17 +49,11 @@ fun ExpensePartySendActionsRow(
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val vendors by viewModel.vendors.collectAsStateWithLifecycle()
     val currency = viewModel.label("currency")
 
     var pendingAction by remember { mutableStateOf<String?>(null) } // "statement" | "invoice"
 
-    // شماره تماس طرف‌حساب — از روی تأمین‌کننده‌ای که نام یا شرکتش با نام طرف‌حساب می‌خواند
-    val partyPhone = remember(vendors, partyName) {
-        vendors.firstOrNull {
-            !it.isDeleted && (it.name.trim() == partyName.trim() || it.company.trim() == partyName.trim())
-        }?.phone?.trim().orEmpty()
-    }
+    val partyPhone = contactPhone.trim()
     val hasPhone = partyPhone.isNotBlank() && partyPhone != "ثبت نشده"
 
     val totalDebt = remember(expenses) { expenses.sumOf { it.amount } }
