@@ -751,7 +751,14 @@ class SyncEngine(
                     }
                     val json = gson.toJson(camelRow)
                     try {
+                        val previous = if (coll == Supabase.TABLE_APPOINTMENTS) database.appointmentDao().getBySyncId(docId) else null
                         pullDocument(coll, docId, json, remoteUpdatedAt, gson)
+                        if (coll == Supabase.TABLE_APPOINTMENTS) {
+                            val current = database.appointmentDao().getBySyncId(docId)
+                            if (current != null && current != previous) {
+                                com.example.reminders.AppointmentAlarmReceiver.reschedule(context, current)
+                            }
+                        }
                     } catch (e: Exception) {
                         Log.w("SyncEngine", "Skipped bad row $docId in $coll during pull: ${e.message}")
                         skippedRowsByCollection.merge(coll, 1) { a, b -> a + b }
@@ -830,7 +837,11 @@ class SyncEngine(
             Supabase.TABLE_APPOINTMENTS -> {
                 val local = database.appointmentDao().getBySyncId(docId)
                 val raw = parsePulledEntity(json, com.example.data.Appointment::class.java, gson, local)
-                val obj = raw.copy(patientId = resolvePatientId(raw.patientId, raw.patientSyncId))
+                val obj = raw.copy(
+                    patientId = resolvePatientId(raw.patientId, raw.patientSyncId),
+                    plannedTreatmentIds = "",
+                    plannedTreatmentSyncIds = raw.plannedTreatmentSyncIds.ifBlank { local?.plannedTreatmentSyncIds.orEmpty() }
+                )
                 if (local == null) database.appointmentDao().insertAppointment(obj)
                 else if (remoteUpdatedAt >= local.updatedAt || local.updatedAt == 0L || remoteUpdatedAt == 0L) database.appointmentDao().insertAppointment(obj.copy(id = local.id))
             }

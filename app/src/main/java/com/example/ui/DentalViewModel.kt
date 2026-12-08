@@ -1829,29 +1829,61 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * بشوند تا معلوم شود دریافت یا پرداخت». پس از این پرداخت، رکورد در همه‌ی لیست‌های
      * تراکنش (بانک/نقد/پوز) با طرف‌حسابِ همان بیمار دیده می‌شود.
      */
-    fun payInstallmentWithTransaction(installment: Installment, method: String, bankAccountId: Long?) {
-        if (!authorizeDomain("payments", "PAY_INSTALLMENT")) return
+    fun payInstallmentWithTransaction(
+        installment: Installment, method: String, bankAccountId: Long?, onResult: (Boolean) -> Unit = {}
+    ) {
+        if (!authorizeDomain("payments", "PAY_INSTALLMENT")) { onResult(false); return }
         viewModelScope.launch {
-            repository.inTransaction {
-                updateInstallment(
-                    installment.copy(isPaid = true, paidDate = System.currentTimeMillis())
-                )
-                val account = bankAccountId?.let { id -> bankAccounts.value.find { it.id == id } }
-                insertPayment(
-                    Payment(
-                        patientId = installment.patientId,
-                        patientSyncId = patients.value.find { it.id == installment.patientId }?.syncId ?: "",
-                        amount = installment.amount,
-                        type = method, // CASH, CARD یا POS — همان روش دریافت انتخابی
-                        bankAccountId = account?.id,
-                        bankAccountSyncId = account?.syncId ?: "",
-                        date = System.currentTimeMillis(),
-                        isCleared = true,
-                        chequeDrawer = "پرداخت قسط: ${installment.title}",
-                        notes = "قسط: ${installment.title}"
+            val saved = try { repository.payInstallment(installment.syncId, method, bankAccountId) }
+            catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(saved)
+        }
+    }
+
+    private fun showFinancialFailure(e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        Log.e("DentalViewModel", "Financial write failed", e)
+        val message = when (e.message) {
+            "ACCOUNT_REQUIRED" -> if (isPersian.value) "حساب بانکی یا صندوق معتبر را انتخاب کنید" else "Select a valid bank account or cash fund"
+            "PAYMENT_LINKED" -> if (isPersian.value) "این رسید را از سند اصلی اصلاح کنید" else "Correct this receipt from its source"
+            "ALREADY_TRANSFERRED" -> if (isPersian.value) "وضعیت چک تغییر کرده است. فهرست را تازه کنید" else "Cheque status has changed. Reopen the record"
+            else -> if (isPersian.value) "ذخیرهٔ سند مالی انجام نشد" else "Could not save the financial record"
+        }
+        android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    fun savePatientPayment(payment: Payment, onResult: (Boolean) -> Unit) {
+        val isNew = payment.id == 0L
+        if (!authorizeDomain("payments", if (isNew) "ADD_PAYMENT" else "UPDATE_PAYMENT")) { onResult(false); return }
+        viewModelScope.launch {
+            val saved = try {
+                repository.inTransaction {
+                    require(payment.amount > 0) { "INVALID_AMOUNT" }
+                    val date = payment.date
+                    val owner = database.patientDao().getPatientById(payment.patientId)
+                    require(owner != null && !owner.isDeleted) { "PATIENT_MISSING" }
+                    val old = if (isNew) null else database.paymentDao().getPaymentById(payment.id)
+                    if (!isNew) {
+                        require(old != null && old.syncId == payment.syncId && old.updatedAt == payment.updatedAt) { "STALE_PAYMENT" }
+                        require(old.sourceSmsNativeId.isBlank() && old.installmentSyncId.isBlank()) { "PAYMENT_LINKED" }
+                        require(old.type != "CHEQUE" || payment.type == "CHEQUE") { "PAYMENT_LINKED" }
+                    }
+                    val method = if (payment.type == "CARD") "CARD_TRANSFER" else payment.type
+                    if (method.isBankTransferMethod()) requireAccount(payment.bankAccountId, cash = false)
+                    if (method == "CASH" && payment.bankAccountId != null) requireAccount(payment.bankAccountId, cash = true)
+                    val record = payment.copy(
+                        type = method, patientSyncId = owner.syncId, date = date,
+                        bankAccountId = if (isNew && method == "POS") null else payment.bankAccountId,
+                        updatedAt = maxOf(System.currentTimeMillis(), (old?.updatedAt ?: 0L) + 1L)
                     )
-                )
-            }
+                    if (isNew) insertPayment(record) else {
+                        updatePayment(record)
+                        syncChequeTransferDocs(record)
+                    }
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(saved)
         }
     }
 
@@ -2118,7 +2150,10 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
             if (selectedPatientId.value == patient.id) {
                 selectedPatientId.value = null
             }
-            repository.deletePatientCascading(patient)
+            val deleted = repository.deletePatientCascading(patient)
+            if (!deleted) android.widget.Toast.makeText(appContext,
+                if (isPersian.value) "پروندهٔ دارای گردش مالی بایگانی شد" else "The patient has financial history and was archived",
+                android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2480,8 +2515,10 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("payments", "DELETE_PAYMENT", isDelete = true)) return
         viewModelScope.launch {
             repository.inTransaction {
-                reverseChequeTransferDocs(payment)
-                deletePayment(payment)
+                val current = database.paymentDao().getBySyncId(payment.syncId) ?: return@inTransaction
+                if (current.sourceSmsNativeId.isNotBlank()) return@inTransaction
+                reverseChequeTransferDocs(current)
+                deletePayment(current)
             }
         }
     }
@@ -2504,80 +2541,134 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Add Appointment
-    fun addAppointment(appointment: Appointment, context: android.content.Context? = null) {
-        if (!authorizeDomain("appointments", "ADD_APPOINTMENT")) return
+    private fun appointmentError(e: Exception): String = when (e.message) {
+        "APPOINTMENT_CONFLICT" -> if (isPersian.value) "این زمان برای بیمار، پزشک یا یونیت در دسترس نیست" else "The patient, doctor, or chair is already booked"
+        "STALE_APPOINTMENT" -> if (isPersian.value) "نوبت در همین حین تغییر کرد. نسخهٔ تازه را دوباره باز کنید" else "The appointment changed. Reopen it before editing"
+        "APPOINTMENT_HOURS" -> if (isPersian.value) "بازهٔ نوبت خارج از ساعت کاری است" else "The appointment is outside clinic hours"
+        else -> if (isPersian.value) "ذخیرهٔ نوبت انجام نشد" else "Could not save appointment"
+    }
+
+    private fun appointmentFailure(e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        Log.e("DentalViewModel", "Appointment operation rejected", e)
+        android.widget.Toast.makeText(appContext, appointmentError(e), android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    fun addAppointment(
+        appointment: Appointment,
+        context: android.content.Context? = null,
+        onSaved: () -> Unit = {},
+        onFailure: () -> Unit = {}
+    ) {
+        if (!authorizeDomain("appointments", "ADD_APPOINTMENT")) { onFailure(); return }
         viewModelScope.launch {
-            val patientSyncId = patients.value.find { it.id == appointment.patientId }?.syncId ?: ""
-            val updatedAppt = appointment.copy(patientSyncId = patientSyncId)
-            val id = repository.insertAppointment(updatedAppt)
-            com.example.reminders.AppointmentAlarmReceiver.reschedule(
-                context?.applicationContext ?: appContext, updatedAppt.copy(id = id)
-            )
+            try {
+                val proposed = appointment.copy(doctorSyncId = appointment.doctorSyncId.ifBlank { settings.value.activeDoctorSyncId })
+                require(isWithinClinicHours(proposed)) { "APPOINTMENT_HOURS" }
+                val id = repository.insertAppointment(proposed)
+                database.appointmentDao().getById(id)?.let {
+                    com.example.reminders.AppointmentAlarmReceiver.reschedule(context?.applicationContext ?: appContext, it)
+                }
+                com.example.widget.AppointmentsWidgetProvider.requestUpdate(appContext)
+                onSaved()
+            } catch (e: Exception) { appointmentFailure(e); onFailure() }
         }
     }
 
-    
-    fun updateAppointment(appointment: Appointment) {
-        if (!authorizeDomain("appointments", "UPDATE_APPOINTMENT")) return
+    fun updateAppointment(appointment: Appointment, onSaved: (Appointment) -> Unit = {}) {
+        val action = if (appointment.status == "CANCELED") "CANCEL_APPOINTMENT" else "UPDATE_APPOINTMENT"
+        if (!authorizeDomain("appointments", action)) return
         viewModelScope.launch {
-            repository.updateAppointment(appointment)
-            com.example.reminders.AppointmentAlarmReceiver.reschedule(appContext, appointment)
+            try {
+                val existing = database.appointmentDao().getBySyncId(appointment.syncId)
+                if (existing != null && existing.date != appointment.date && appointment.occupiesSlot()) {
+                    require(isWithinClinicHours(appointment)) { "APPOINTMENT_HOURS" }
+                }
+                val saved = repository.updateAppointment(appointment)
+                com.example.reminders.AppointmentAlarmReceiver.reschedule(appContext, saved)
+                com.example.widget.AppointmentsWidgetProvider.requestUpdate(appContext)
+                onSaved(saved)
+            } catch (e: Exception) { appointmentFailure(e) }
         }
     }
 
-    // Delete Appointment & Sync linked therapy status
-    /**
-     * حذفِ یک جلسه و برگرداندنِ کاملِ اثرِ آن روی تراپی‌ها: با کمکِ
-     * [Treatment.stageSessions] فقط مراحلِ همان جلسه برگردانده و وضعیتِ تراپی
-     * از نو محاسبه می‌شود (مراحلِ جلساتِ دیگر دست نمی‌خورند).
-     */
-    fun deleteAppointment(appointment: Appointment) {
+    private data class DeletedAppointment(val appointment: Appointment, val stages: Map<String, Set<String>>)
+    private val deletedAppointments = mutableMapOf<String, DeletedAppointment>()
+
+    fun deleteAppointment(appointment: Appointment, onDeleted: () -> Unit = {}) {
         if (!authorizeDomain("appointments", "DELETE_APPOINTMENT", isDelete = true)) return
         viewModelScope.launch {
-            repository.deleteAppointment(appointment)
-            com.example.reminders.AppointmentAlarmReceiver.cancelReminder(appContext, appointment.id)
-            val txIds = appointment.plannedTreatmentIds.split(",").mapNotNull { it.trim().toLongOrNull() }
-            txIds.forEach { id ->
-                val tx = allTreatments.value.find { it.id == id } ?: return@forEach
-
-                // مراحلی که در همین جلسه ثبت شده‌اند
-                val sessionMap = parseStageSessions(tx.stageSessions)
-                val stagesOfThisSession = sessionMap.filterValues { it == appointment.id }.keys
-
-                val completed = parseStageMarkers(tx.completedStages)
-                    .filter { it !in stagesOfThisSession }
-                val ignored = parseStageMarkers(tx.ignoredStages)
-                    .filter { it !in stagesOfThisSession }
-                val remainingMap = sessionMap.filterValues { it != appointment.id }
-
-                val allStages = parseStagesList(tx.stages)
-                val resolved = (completed + ignored).distinct()
-                val newStatus = when {
-                    allStages.isNotEmpty() && resolved.size >= allStages.size -> "COMPLETED"
-                    resolved.isNotEmpty() -> "IN_PROGRESS"
-                    else -> "PLANNED"
-                }
-
-                repository.insertTreatment(
-                    tx.copy(
-                        completedStages = joinStageMarkers(completed),
-                        ignoredStages = joinStageMarkers(ignored),
-                        stageSessions = joinStageSessions(remainingMap),
-                        status = newStatus
-                    )
-                )
-            }
-            refreshSelectedPatient()
+            try {
+                val snapshot = repository.inTransaction {
+                    val current = database.appointmentDao().getBySyncId(appointment.syncId)
+                        ?: return@inTransaction null
+                    val removed = linkedAppointmentStages(current)
+                    for ((tx, stages) in removed) {
+                        val map = parseStageSessions(tx.stageSessions).filterKeys { it !in stages }
+                        val completed = parseStageMarkers(tx.completedStages).filter { it !in stages }
+                        val ignored = parseStageMarkers(tx.ignoredStages).filter { it !in stages }
+                        insertTreatment(tx.copy(completedStages = joinStageMarkers(completed),
+                            ignoredStages = joinStageMarkers(ignored), stageSessions = joinStageSessions(map),
+                            status = stageStatus(tx, completed, ignored), updatedAt = System.currentTimeMillis()))
+                    }
+                    // Restore only the affected stage markers, without overwriting later edits.
+                    val before = removed.flatMap { (tx, stages) -> listOf(
+                        "${tx.syncId}:done" to parseStageMarkers(tx.completedStages).filter { it in stages }.toSet(),
+                        "${tx.syncId}:ignored" to parseStageMarkers(tx.ignoredStages).filter { it in stages }.toSet()
+                    ) }.toMap()
+                    deleteAppointment(current)
+                    DeletedAppointment(current, before)
+                } ?: return@launch
+                if (deletedAppointments.size >= 16) deletedAppointments.remove(deletedAppointments.keys.first())
+                deletedAppointments[appointment.syncId] = snapshot
+                com.example.reminders.AppointmentAlarmReceiver.cancelReminder(appContext, appointment.id)
+                com.example.widget.AppointmentsWidgetProvider.requestUpdate(appContext)
+                onDeleted()
+            } catch (e: Exception) { appointmentFailure(e) }
         }
     }
 
-    /** Restores an appointment that was just deleted (used by the Undo snackbar action). */
+    private suspend fun linkedAppointmentStages(appointment: Appointment): List<Pair<Treatment, Set<String>>> =
+        database.treatmentDao().getTreatmentsForPatientOnce(appointment.patientId).mapNotNull { treatment ->
+            val stages = parseStageSessions(treatment.stageSessions).filterValues { it == appointment.syncId }.keys
+            if (stages.isEmpty()) null else treatment to stages
+        }
+
+    private fun stageStatus(tx: Treatment, completed: List<String>, ignored: List<String>): String {
+        val stages = parseStagesList(tx.stages)
+        val resolved = (completed + ignored).toSet()
+        return when {
+            stages.isNotEmpty() && resolved.containsAll(stages) -> "COMPLETED"
+            resolved.isNotEmpty() -> "IN_PROGRESS"
+            else -> "PLANNED"
+        }
+    }
+
     fun undoDeleteAppointment(appointment: Appointment) {
-        if (!authorizeDomain("appointments", "UNDO_DELETE_APPOINTMENT")) return
+        if (!authorizeDomain("appointments", "ADD_APPOINTMENT")) return
+        val snapshot = deletedAppointments[appointment.syncId] ?: return
         viewModelScope.launch {
-            repository.insertAppointment(appointment)
-            com.example.reminders.AppointmentAlarmReceiver.reschedule(appContext, appointment)
+            try {
+                val id = repository.inTransaction {
+                    val restoredId = insertAppointment(snapshot.appointment)
+                    for (tx in database.treatmentDao().getTreatmentsForPatientOnce(appointment.patientId)) {
+                        val map = parseStageSessions(tx.stageSessions).toMutableMap()
+                        val done = snapshot.stages[tx.syncId + ":done"].orEmpty().filter { it !in map }
+                        val ignored = snapshot.stages[tx.syncId + ":ignored"].orEmpty().filter { it !in map }
+                        if (done.isEmpty() && ignored.isEmpty()) continue
+                        (done + ignored).forEach { map[it] = appointment.syncId }
+                        val completed = (parseStageMarkers(tx.completedStages) + done).distinct()
+                        val ignoredStages = (parseStageMarkers(tx.ignoredStages) + ignored).distinct()
+                        insertTreatment(tx.copy(completedStages = joinStageMarkers(completed),
+                            ignoredStages = joinStageMarkers(ignoredStages), stageSessions = joinStageSessions(map),
+                            status = stageStatus(tx, completed, ignoredStages), updatedAt = System.currentTimeMillis()))
+                    }
+                    restoredId
+                }
+                deletedAppointments.remove(appointment.syncId)
+                database.appointmentDao().getById(id)?.let { com.example.reminders.AppointmentAlarmReceiver.reschedule(appContext, it) }
+                com.example.widget.AppointmentsWidgetProvider.requestUpdate(appContext)
+            } catch (e: Exception) { appointmentFailure(e) }
         }
     }
 
@@ -3069,6 +3160,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
             payment.copy(
                 chequeStatus = "CLEARED",
                 isCleared = true,
+                settledAt = System.currentTimeMillis(),
                 updatedAt = System.currentTimeMillis()
             )
         )
@@ -3319,35 +3411,14 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Appointment Archive Helper
-    fun archiveAppointment(appointment: Appointment) {
-        if (!authorizeDomain("appointments", "ARCHIVE_APPOINTMENT")) return
-        viewModelScope.launch {
-            repository.updateAppointment(appointment.copy(isCompleted = true, isArchived = true))
-            com.example.reminders.AppointmentAlarmReceiver.cancelReminder(appContext, appointment.id)
-            val txIds = appointment.plannedTreatmentIds.split(",").mapNotNull { it.trim().toLongOrNull() }
-            txIds.forEach { id ->
-                val tx = allTreatments.value.find { it.id == id }
-                if (tx != null) {
-                    val allStages = parseStagesList(tx.stages)
-                    val completedStages = parseStageMarkers(tx.completedStages)
-                    val ignoredStages = parseStageMarkers(tx.ignoredStages)
-                    val resolvedStages = (completedStages + ignoredStages).distinct()
-                    val completedCount = resolvedStages.size
-                    val totalSessions = allStages.size
-                    
-                    if (completedCount >= totalSessions && totalSessions > 0) {
-                        repository.insertTreatment(tx.copy(status = "COMPLETED"))
-                    } else if (totalSessions == 0) {
-                        repository.insertTreatment(tx.copy(status = "COMPLETED"))
-                    } else if (completedCount > 0 && tx.status != "IN_PROGRESS") {
-                        // تراپی هنوز تمام نشده — وضعیت باید «در حال انجام» بماند،
-                        // نه اینکه روی مقدار قبلی (مثلاً PLANNED) جا بماند.
-                        repository.insertTreatment(tx.copy(status = "IN_PROGRESS"))
-                    }
-                }
-            }
-        }
+    fun archiveAppointment(appointment: Appointment, onSaved: (Appointment) -> Unit = {}) =
+        updateAppointment(appointment.copy(isCompleted = true, isArchived = true, status = "COMPLETED"), onSaved)
+
+    private fun isWithinClinicHours(appointment: Appointment): Boolean {
+        val time = java.time.Instant.ofEpochMilli(appointment.date).atZone(java.time.ZoneId.systemDefault())
+        val minute = time.hour * 60 + time.minute
+        return minute >= settings.value.openingMinute &&
+            minute + appointment.effectiveDurationMinutes <= settings.value.closingMinute
     }
 
     // Add Maintenance Record (with invoice and tech support)
@@ -4683,6 +4754,14 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateWorkingHours(start: Int, end: Int) {
+        if (start !in 0..1439 || end !in (start+1)..1440 || !authorizeDomain("settings", "UPDATE_WORKING_HOURS", doctorOnly = true)) return
+        viewModelScope.launch {
+            val current = repository.getSettingsOnce() ?: return@launch
+            repository.insertSettings(current.copy(openingMinute = start, closingMinute = end, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
     fun updateWorkingDays(workingDays: String) {
         if (!authorizeDomain("settings", "UPDATE_WORKING_DAYS", doctorOnly = true)) return
         viewModelScope.launch {
@@ -5005,7 +5084,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                 sessionMap.remove(stageName)
             } else {
                 completedList.add(stageName)
-                if (appointmentId != null) sessionMap[stageName] = appointmentId
+                appointmentId?.let { database.appointmentDao().getById(it) }?.takeIf { it.patientId == treatment.patientId }?.let { sessionMap[stageName] = it.syncId }
             }
             val newCompletedStr = joinStageMarkers(completedList)
             val allStagesList = parseStagesList(treatment.stages)
@@ -5035,7 +5114,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                 ignoredList.add(stageName)
             }
             val sessionMap = parseStageSessions(treatment.stageSessions).toMutableMap()
-            if (appointmentId != null) sessionMap[stageName] = appointmentId
+            appointmentId?.let { database.appointmentDao().getById(it) }?.takeIf { it.patientId == treatment.patientId }?.let { sessionMap[stageName] = it.syncId }
 
             val allStagesList = parseStagesList(treatment.stages)
             val completedList = parseStageMarkers(treatment.completedStages)
@@ -5109,6 +5188,21 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                     status = newStatus
                 )
             )
+        }
+    }
+
+    fun saveEditedTreatment(treatment: Treatment, onResult: (Boolean) -> Unit) {
+        if (!authorizeDomain("treatments", "UPDATE_TREATMENT")) { onResult(false); return }
+        viewModelScope.launch {
+            val result = try {
+                repository.inTransaction {
+                    val current = database.treatmentDao().getBySyncId(treatment.syncId)
+                    require(current != null && !current.isDeleted && current.updatedAt == treatment.updatedAt) { "STALE_TREATMENT" }
+                    insertTreatment(treatment.copy(updatedAt = System.currentTimeMillis()))
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(result)
         }
     }
 

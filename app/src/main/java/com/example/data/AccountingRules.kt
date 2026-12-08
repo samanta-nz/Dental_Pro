@@ -30,3 +30,15 @@ val ExpensePayment.postedDelta: Long
 
 val PersonalTransaction.postedDelta: Long
     get() = if (isDeleted) 0L else if (type == "INCOME") amount else Math.negateExact(amount)
+
+
+val Treatment.billedCost: Long
+    get() = if (!isDeleted && status == "COMPLETED") netCost else 0L
+
+val Payment.receiptDate: Long
+    get() = if (type == "CHEQUE") settledAt ?: transferDate ?: date else date
+
+fun Payment.isCashReceipt(): Boolean =
+    isEffectivelyPaid && (type != "CHEQUE" || chequeStatus == "CLEARED")
+
+fun String.isBankTransferMethod(): Boolean = this in setOf("CARD", "CARD_TRANSFER", "INTERNET")

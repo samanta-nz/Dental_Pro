@@ -47,7 +47,12 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
     val allArchivedPatients: Flow<List<Patient>> = database.patientDao().getAllArchivedPatients()
     suspend fun insertPatient(patient: Patient): Long = database.patientDao().insertPatient(patient).also { enqueueSyncOp("patients", patient.syncId, "UPSERT") }
     suspend fun deletePatient(patient: Patient) = database.patientDao().deletePatient(patient).also { enqueueSyncOp("patients", patient.syncId, "DELETE") }
-    suspend fun deletePatientCascading(patient: Patient) = database.withTransaction {
+    suspend fun deletePatientCascading(patient: Patient): Boolean = database.withTransaction {
+        val current = database.patientDao().getBySyncId(patient.syncId) ?: return@withTransaction false
+        if (database.paymentDao().getPaymentsForPatientOnce(current.id).isNotEmpty()) {
+            insertPatient(current.copy(isArchived = true, updatedAt = System.currentTimeMillis()))
+            return@withTransaction false
+        }
         // نکته‌ی مهم (رفع باگ): قبلاً این تابع رکوردهای مرتبط را مستقیم از دیتابیس محلی حذف می‌کرد
         // بدون آنکه هیچ عملیات DELETE ای در صف سینک ثبت شود — یعنی حذف هرگز به سرور نمی‌رسید و
         // آن رکوردها روی سرور برای همیشه باقی می‌ماندند. حالا پیش از هر حذف دسته‌ای، رکوردهای
@@ -65,10 +70,10 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
         }
         database.paymentDao().deletePaymentsForPatient(patient.id)
 
-        database.appointmentDao().getAppointmentsForPatientOnce(patient.id, patient.name).forEach {
+        database.appointmentDao().getAppointmentsForPatientOnce(patient.id, patient.syncId).forEach {
             enqueueSyncOp("appointments", it.syncId, "DELETE")
         }
-        database.appointmentDao().deleteAppointmentsForPatient(patient.id, patient.name)
+        database.appointmentDao().deleteAppointmentsForPatient(patient.id, patient.syncId)
 
         database.installmentDao().getInstallmentsForPatientOnce(patient.id).forEach {
             enqueueSyncOp("installments", it.syncId, "DELETE")
@@ -87,6 +92,7 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
 
         database.patientDao().deletePatient(patient)
         enqueueSyncOp("patients", patient.syncId, "DELETE")
+        true
     }
 
     // Treatment Stages (Relational)
@@ -174,6 +180,9 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
 
     suspend fun insertPayment(payment: Payment): Long = database.withTransaction {
         require(payment.amount >= 0L) { "Payment amount must not be negative" }
+        if (payment.id == 0L) {
+            database.paymentDao().getBySyncId(payment.syncId)?.let { return@withTransaction it.id }
+        }
         val old = payment.id.takeIf { it != 0L }?.let { database.paymentDao().getPaymentById(it) }
         reconcilePaymentBankImpact(old, payment)
         val enriched = enrichPayment(payment)
@@ -181,7 +190,40 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
         val withId = enriched.copy(id = id)
         upsertPaymentLedger(withId)
         enqueueSyncOp("payments", withId.syncId, "UPSERT")
+        if (withId.installmentSyncId.isNotBlank()) {
+            val installment = database.installmentDao().getBySyncId(withId.installmentSyncId)
+            if (installment != null && !installment.isPaid) {
+                updateInstallment(installment.copy(isPaid = true, paidDate = withId.date, updatedAt = System.currentTimeMillis()))
+            }
+        }
         id
+    }
+
+    suspend fun payInstallment(syncId: String, method: String, bankId: Long?): Boolean = database.withTransaction {
+        val installment = database.installmentDao().getBySyncId(syncId) ?: return@withTransaction false
+        if (installment.isDeleted) return@withTransaction false
+        if (installment.isPaid) return@withTransaction true
+        require(installment.amount > 0) { "INVALID_AMOUNT" }
+        require(method in setOf("CASH", "POS", "CARD_TRANSFER", "CARD")) { "INVALID_PAYMENT_METHOD" }
+        if (method.isBankTransferMethod()) requireAccount(bankId, cash = false)
+        val currentAccount = if (method == "POS") null else bankId
+        insertPayment(Payment(
+            patientId = installment.patientId,
+            amount = installment.amount,
+            type = if (method == "CARD") "CARD_TRANSFER" else method,
+            bankAccountId = currentAccount,
+            installmentSyncId = installment.syncId,
+            syncId = "installment:" + installment.syncId,
+            isCleared = true,
+            notes = "قسط: " + installment.title
+        ))
+        true
+    }
+
+    suspend fun requireAccount(id: Long?, cash: Boolean): BankAccount {
+        val account = id?.let { database.bankAccountDao().getBankAccountById(it) }
+        require(account != null && !account.isDeleted && account.isCashFund == cash) { "ACCOUNT_REQUIRED" }
+        return account
     }
 
     suspend fun updatePayment(payment: Payment) = database.withTransaction {
@@ -205,19 +247,78 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
         database.financialLedgerDao().deleteBySource(SOURCE_PATIENT_PAYMENT, current.id)
         if (ledger != null) enqueueSyncOp("financial_ledger", ledger.syncId, "DELETE")
         enqueueSyncOp("payments", current.syncId, "DELETE")
+        if (current.installmentSyncId.isNotBlank()) {
+            database.installmentDao().getBySyncId(current.installmentSyncId)?.let {
+                updateInstallment(it.copy(isPaid = false, paidDate = null, updatedAt = System.currentTimeMillis()))
+            }
+        }
     }
 
     // Appointments
     val allAppointments: Flow<List<Appointment>> = database.appointmentDao().getAllAppointments()
-    suspend fun insertAppointment(appointment: Appointment): Long {
-        val enriched = appointment.copy(patientSyncId = patientSyncIdOf(appointment.patientId))
-        return database.appointmentDao().insertAppointment(enriched).also { enqueueSyncOp("appointments", enriched.syncId, "UPSERT") }
+    suspend fun insertAppointment(appointment: Appointment): Long = database.withTransaction {
+        val existing = database.appointmentDao().getBySyncId(appointment.syncId)
+        if (existing != null) return@withTransaction existing.id
+        val row = prepareAppointment(appointment, null)
+        val id = database.appointmentDao().insertAppointment(row)
+        enqueueSyncOp("appointments", row.syncId, "UPSERT")
+        id
     }
-    suspend fun updateAppointment(appointment: Appointment) {
-        val enriched = appointment.copy(patientSyncId = patientSyncIdOf(appointment.patientId))
-        database.appointmentDao().updateAppointment(enriched).also { enqueueSyncOp("appointments", enriched.syncId, "UPSERT") }
+
+    suspend fun updateAppointment(appointment: Appointment): Appointment = database.withTransaction {
+        val current = requireNotNull(database.appointmentDao().getBySyncId(appointment.syncId))
+        require(current.id == appointment.id && current.updatedAt == appointment.updatedAt) { "STALE_APPOINTMENT" }
+        val row = prepareAppointment(appointment, current)
+        database.appointmentDao().updateAppointment(row)
+        enqueueSyncOp("appointments", row.syncId, "UPSERT")
+        row
     }
-    suspend fun deleteAppointment(appointment: Appointment) = database.appointmentDao().deleteAppointment(appointment).also { enqueueSyncOp("appointments", appointment.syncId, "DELETE") }
+
+    private suspend fun prepareAppointment(source: Appointment, old: Appointment?): Appointment {
+        val patient = source.patientSyncId.takeIf(String::isNotBlank)?.let { database.patientDao().getBySyncId(it) }
+            ?: database.patientDao().getPatientById(source.patientId)
+        require(patient != null && !patient.isDeleted && (source.patientSyncId.isBlank() || source.patientSyncId == patient.syncId)) { "APPOINTMENT_PATIENT_MISSING" }
+        val currentTreatments = database.treatmentDao().getTreatmentsForPatientOnce(patient.id).filterNot(Treatment::isDeleted)
+        val byLegacyId = old == null || source.plannedTreatmentIds != old.plannedTreatmentIds
+        val syncIds = source.plannedTreatmentSyncIds.split(",").filter { it.isNotBlank() }.toSet()
+        val localIds = source.plannedTreatmentIds.split(",").mapNotNull { it.trim().toLongOrNull() }.toSet()
+        val linked = if (byLegacyId && source.plannedTreatmentSyncIds.isBlank()) {
+            currentTreatments.filter { it.id in localIds }
+        } else currentTreatments.filter { it.syncId in syncIds }
+        val status = when {
+            source.status == "CANCELED" -> "CANCELED"
+            source.isCompleted || source.isArchived || source.status == "COMPLETED" -> "COMPLETED"
+            source.status == "IN_OFFICE" -> "IN_OFFICE"
+            else -> "PENDING"
+        }
+        val row = source.copy(
+            patientId = patient.id, patientSyncId = patient.syncId, patientName = patient.name,
+            plannedTreatmentIds = linked.joinToString(",") { it.id.toString() },
+            plannedTreatmentSyncIds = linked.joinToString(",") { it.syncId },
+            status = status, isCompleted = status == "COMPLETED", isArchived = source.isArchived && status == "COMPLETED",
+            updatedAt = maxOf(System.currentTimeMillis(), (old?.updatedAt ?: 0L) + 1L)
+        )
+        val differs = old == null || !old.occupiesSlot() || row.date != old.date ||
+            row.durationMinutes != old.durationMinutes || row.normalizedUnit() != old.normalizedUnit() ||
+            row.patientSyncId != old.patientSyncId || row.doctorSyncId != old.doctorSyncId
+        if (row.occupiesSlot() && differs) {
+            require(row.effectiveDurationMinutes in 10..480) { "APPOINTMENT_DURATION" }
+            val candidates = database.appointmentDao().activeInRange(
+                row.date - 480L * 60_000L, row.date + row.effectiveDurationMinutes * 60_000L
+            )
+            val conflict = com.example.util.AppointmentConflictDetector.checkConflict(
+                row.date, row.effectiveDurationMinutes, old?.id, candidates, row.normalizedUnit(), row.patientId, row.doctorSyncId
+            )
+            require(!conflict.hasConflict) { "APPOINTMENT_CONFLICT" }
+        }
+        return row
+    }
+
+    suspend fun deleteAppointment(appointment: Appointment) = database.withTransaction {
+        val current = database.appointmentDao().getBySyncId(appointment.syncId) ?: return@withTransaction
+        database.appointmentDao().deleteAppointment(current)
+        enqueueSyncOp("appointments", current.syncId, "DELETE")
+    }
 
     // Vendors
     val allVendors: Flow<List<Vendor>> = database.vendorDao().getAllVendors()

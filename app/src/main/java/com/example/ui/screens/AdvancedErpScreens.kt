@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.data.cashBankDelta
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -3281,6 +3282,21 @@ fun ClinicSettingsScreen(
                             color = Color.Gray
                         )
 
+                        var openText by rememberSaveable(settings.openingMinute) { mutableStateOf(com.example.util.formatClinicMinute(settings.openingMinute)) }
+                        var closeText by rememberSaveable(settings.closingMinute) { mutableStateOf(com.example.util.formatClinicMinute(settings.closingMinute)) }
+                        val opening = com.example.util.parseClinicMinute(openText)
+                        val closing = com.example.util.parseClinicMinute(closeText, allowEndOfDay = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(openText, { openText = it }, Modifier.weight(1f),
+                                label = { Text(if (isPersian) "شروع کار" else "Opening time") }, singleLine = true)
+                            OutlinedTextField(closeText, { closeText = it }, Modifier.weight(1f),
+                                label = { Text(if (isPersian) "پایان کار" else "Closing time") }, singleLine = true)
+                        }
+                        Button(enabled = opening != null && closing != null && opening < closing,
+                            onClick = { if (opening != null && closing != null) viewModel.updateWorkingHours(opening, closing) }) {
+                            Text(if (isPersian) "ذخیرهٔ ساعت کاری" else "Save hours")
+                        }
+
                         val dayNames = listOf(
                             0 to (if (isPersian) "شنبه" else "Sat"),
                             1 to (if (isPersian) "یکشنبه" else "Sun"),
@@ -4689,9 +4705,10 @@ fun InteractiveAppointmentsCalendar(
                                 rescheduleConflictMessage = if (isPersian) conflictResult.messageFa else conflictResult.messageEn
                             } else {
                                 val updatedAppt = targetAppt.copy(date = calculatedFinalMills)
-                                viewModel.updateAppointment(updatedAppt)
-                                selectedApptForReschedule = null
-                                rescheduleTargetCal = null
+                                viewModel.updateAppointment(updatedAppt) {
+                                    selectedApptForReschedule = null
+                                    rescheduleTargetCal = null
+                                }
                             }
                         }
                     },
@@ -4764,10 +4781,11 @@ fun InteractiveAppointmentsCalendar(
                             showRescheduleHolidayConfirmDialog = null
                         } else {
                             val updatedAppt = appt.copy(date = finalMills)
-                            viewModel.updateAppointment(updatedAppt)
-                            selectedApptForReschedule = null
-                            rescheduleTargetCal = null
-                            showRescheduleHolidayConfirmDialog = null
+                            viewModel.updateAppointment(updatedAppt) {
+                                selectedApptForReschedule = null
+                                rescheduleTargetCal = null
+                                showRescheduleHolidayConfirmDialog = null
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
@@ -7231,14 +7249,7 @@ fun SessionDetailsDialog(
     var deleteStep by remember { mutableIntStateOf(0) }
     var deleteConfirmText by remember { mutableStateOf("") }
     val isCompletedOrArchived = currentAppt.isArchived || currentAppt.isCompleted
-    val sessionTreatments = androidx.compose.runtime.remember(allTreatments, currentAppt.plannedTreatmentIds, currentAppt.patientId) {
-        val ids = currentAppt.plannedTreatmentIds.split(",").mapNotNull { it.toLongOrNull() }.toSet()
-        if (ids.isNotEmpty()) {
-            allTreatments.filter { it.id in ids }
-        } else {
-            emptyList() // Only list selected therapies
-        }
-    }
+    val sessionTreatments = currentAppt.linkedTreatments(allTreatments)
 
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Card(
@@ -7448,7 +7459,13 @@ fun SessionDetailsDialog(
                 }
 
                 if (showNextSessionDialog) {
-                    var nextDaysOffset by remember { mutableStateOf("7") }
+                    var nextDaysOffset by rememberSaveable { mutableStateOf("7") }
+                    var nextClock by rememberSaveable(appointment.syncId) {
+                        mutableStateOf(java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(java.util.Date(appointment.date)))
+                    }
+                    val days = com.example.util.SmsNormalizer.toEnglishDigits(nextDaysOffset).toLongOrNull()
+                    val timeMinute = com.example.util.parseClinicMinute(nextClock)
+                    var savingNext by remember { mutableStateOf(false) }
                     var nextNote by remember { mutableStateOf("ادامه مراحل درمان") }
                     var showNonCalendarHolidayWarning by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
@@ -7465,6 +7482,9 @@ fun SessionDetailsDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true
                                 )
+                                OutlinedTextField(nextClock, { nextClock = it },
+                                    label = { Text(if (isPersian) "ساعت نوبت (ساعت:دقیقه)" else "Appointment time (HH:mm)") },
+                                    isError = timeMinute == null, singleLine = true)
                                 OutlinedTextField(
                                     value = nextNote,
                                     onValueChange = { nextNote = it },
@@ -7475,13 +7495,18 @@ fun SessionDetailsDialog(
                         },
                         confirmButton = {
                             Button(
+                                enabled = !savingNext && days != null && days in 1..366 && timeMinute != null,
                                 onClick = {
-                                    val days = nextDaysOffset.toLongOrNull() ?: 7L
-                                    val targetDate = System.currentTimeMillis() + (days * 86400000L)
+                                    val offset = days ?: return@Button
+                                    val minute = timeMinute ?: return@Button
+                                    val targetDate = java.time.ZonedDateTime.now().plusDays(offset)
+                                        .withHour(minute / 60).withMinute(minute % 60).withSecond(0).withNano(0)
+                                        .toInstant().toEpochMilli()
                                     val reason = viewModel.getHolidayOrNonWorkingReason(targetDate)
                                     if (reason != null) {
                                         showNonCalendarHolidayWarning = reason to targetDate
                                     } else {
+                                        savingNext = true
                                         viewModel.addAppointment(
                                             com.example.data.Appointment(
                                                 patientId = appointment.patientId,
@@ -7490,10 +7515,14 @@ fun SessionDetailsDialog(
                                                 treatmentType = if (isPersian) "ادامه تراپی درمانی" else "Therapy Follow-up",
                                                 note = nextNote,
                                                 unit = appointment.unit,
-                                                durationMinutes = appointment.effectiveDurationMinutes
-                                            )
+                                                durationMinutes = appointment.effectiveDurationMinutes,
+                                                patientSyncId = appointment.patientSyncId,
+                                                plannedTreatmentSyncIds = appointment.plannedTreatmentSyncIds,
+                                                doctorSyncId = appointment.doctorSyncId
+                                            ),
+                                            onSaved = { savingNext = false; showNextSessionDialog = false },
+                                            onFailure = { savingNext = false }
                                         )
-                                        showNextSessionDialog = false
                                     }
                                 }
                             ) {
@@ -7846,10 +7875,7 @@ fun SessionsArchiveScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredAppointments) { appt ->
-                    val apptTreatments = remember(allTreatments, appt.plannedTreatmentIds, appt.patientId) {
-                        val ids = appt.plannedTreatmentIds.split(",").mapNotNull { it.toLongOrNull() }.toSet()
-                        if (ids.isNotEmpty()) allTreatments.filter { it.id in ids } else allTreatments.filter { it.patientId == appt.patientId }
-                    }
+                    val apptTreatments = appt.linkedTreatments(allTreatments)
 
                     Card(
                         modifier = Modifier

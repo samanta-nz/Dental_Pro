@@ -92,6 +92,7 @@ import com.example.data.*
 import com.example.reports.*
 import com.example.ui.DentalViewModel
 import com.example.feature.auth.allowsModule
+import com.example.feature.auth.StaffAction
 import com.example.ui.navigation.DentalRoute
 import com.example.ui.navigation.primaryRoute
 import com.example.ui.navigation.navigateToTab
@@ -550,7 +551,7 @@ fun DashboardScreen(viewModel: DentalViewModel) {
     val outstandingDebt = remember(patients, allTreatments, allPayments) {
         patients.filter { !it.isDeleted }.sumOf { p ->
             val cost = allTreatments.filter { it.patientId == p.id && !it.isDeleted }
-                .sumOf { it.netCost }
+                .sumOf { it.billedCost }
             val paid = allPayments.postedTotalFor(p.id)
             (cost - paid).coerceAtLeast(0L) // بستانکاری بیمار هرگز به‌حساب نمی‌آید
         }
@@ -561,7 +562,7 @@ fun DashboardScreen(viewModel: DentalViewModel) {
     val debtorCount = remember(patients, allTreatments, allPayments) {
         patients.filter { !it.isDeleted }.count { p ->
             val cost = allTreatments.filter { it.patientId == p.id && !it.isDeleted }
-                .sumOf { it.netCost }
+                .sumOf { it.billedCost }
             cost - allPayments.postedTotalFor(p.id) > 0L
         }
     }
@@ -1057,7 +1058,7 @@ fun PatientsScreen(viewModel: DentalViewModel) {
     // مؤثرشان است — یعنی مانده‌ی بدهی مثبت دارند.
     val debtorBalances = remember(activePatientList, allTreatments, allPayments) {
         activePatientList.associate { p ->
-            val totalCost = allTreatments.filter { it.patientId == p.id && !it.isDeleted }.sumOf { it.netCost }
+            val totalCost = allTreatments.filter { it.patientId == p.id }.sumOf { it.billedCost }
             val totalPaid = allPayments.filter { it.patientId == p.id }.postedTotal()
             p.id to (totalCost - totalPaid)
         }
@@ -2156,7 +2157,7 @@ fun PatientDetailsView(
 ) {
     val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
     val currency = viewModel.label("currency")
-    val totalCost = treatments.sumOf { it.netCost }
+    val totalCost = treatments.sumOf { it.billedCost }
     val totalPaid = payments.postedTotal()
     val netBalance = totalCost - totalPaid
     val allStaffMembersForDetails by viewModel.allStaffMembers.collectAsStateWithLifecycle()
@@ -2256,7 +2257,7 @@ fun PatientDetailsView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = requestBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
 
@@ -2988,7 +2989,7 @@ fun PatientDetailsView(
         }
 
         // Send-to-Patient Actions: Statement & Treatment Plan (WhatsApp = image, SMS = short text)
-        PatientSendActionsRow(
+        if (viewModel.canPerform("billing", StaffAction.EXPORT)) PatientSendActionsRow(
             patient = patient,
             treatments = treatments,
             payments = payments,
@@ -3076,9 +3077,10 @@ fun PatientDetailsView(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(text = titleText, fontWeight = FontWeight.Bold)
-            if (currentSubTab == "treatments" || currentSubTab == "payments") {
+            if ((currentSubTab == "treatments" && viewModel.canPerform("treatments", StaffAction.CREATE)) ||
+                (currentSubTab == "payments" && viewModel.canPerform("payments", StaffAction.CREATE))) {
                 IconButton(onClick = {
-                    if (currentSubTab == "treatments") {
+                    if (currentSubTab == "treatments" && access.canAccessTreatments) {
                         showTreatmentForm = !showTreatmentForm
                     } else {
                         if (showPaymentForm || paymentToEdit != null) {
@@ -3095,7 +3097,7 @@ fun PatientDetailsView(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-            } else if (currentSubTab == "installments") {
+            } else if (currentSubTab == "installments" && access.canAccessFinancial) {
                 Button(
                     onClick = { showAddInstallmentDialog = true },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
@@ -3110,7 +3112,7 @@ fun PatientDetailsView(
         }
 
         // Render Active List or Forms
-        if (currentSubTab == "treatments") {
+        if (currentSubTab == "treatments" && access.canAccessTreatments) {
             if (showTreatmentForm) {
                 AddTreatmentForm(
                     patient = patient,
@@ -3508,7 +3510,7 @@ fun PatientDetailsView(
                 }
             }
         }
-        } else if (currentSubTab == "installments") {
+        } else if (currentSubTab == "installments" && access.canAccessFinancial) {
             if (patientInstallments.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -3596,7 +3598,7 @@ fun PatientDetailsView(
                 viewModel = viewModel,
                 isPersian = isPersian
             )
-        } else if (currentSubTab == "prescriptions") {
+        } else if (currentSubTab == "prescriptions" && access.canAccessTreatments) {
             // "نسخه پزشکی" Tab
             val rxListFlow = remember(patient.id) { viewModel.getPrescriptionsByPatient(patient.id) }
             val rxList by rxListFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -3848,7 +3850,7 @@ fun PatientDetailsView(
                     }
                 )
             }
-        } else {
+        } else if (currentSubTab == "payments" && access.canAccessFinancial) {
             // Payments Sub-Tab
             if (showPaymentForm || paymentToEdit != null) {
                 AddPaymentForm(
@@ -3861,15 +3863,18 @@ fun PatientDetailsView(
                     }
                 )
             } else {
-                if (payments.isNotEmpty()) {
+                if (payments.isNotEmpty() && viewModel.canPerform("billing", StaffAction.EXPORT)) {
                     val context = LocalContext.current
                     OutlinedButton(
                         onClick = {
                             val items = payments.map { p ->
                                 com.example.reports.SummaryLineItem(
                                     title = viewModel.label(p.type.lowercase()),
-                                    subtitle = viewModel.formatDate(p.date),
-                                    amountText = "${formatAmount(p.amount)} $currency"
+                                    subtitle = viewModel.formatDate(if (p.isEffectivelyPaid) p.receiptDate else p.date) +
+                                        (if (p.type == "CHEQUE") " · " + viewModel.label("cheque_" + p.chequeStatus.lowercase()) else ""),
+                                    amountText = if (p.isEffectivelyPaid) "${formatAmount(p.amount)} $currency"
+                                    else if (isPersian) "بدون اثر در جمع · ${formatAmount(p.amount)} $currency"
+                                    else "Excluded from total · ${formatAmount(p.amount)} $currency"
                                 )
                             }
                             val cardFile = com.example.reports.buildSummaryImage(
@@ -3964,7 +3969,7 @@ fun PatientDetailsView(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(text = "${formatAmount(payment.amount)} $currency", fontWeight = FontWeight.Bold, color = ClearColor)
                                             // انتقال چک — فقط برای چک‌های صیادی که هنوز برگشتی/انتقال‌یافته نشده‌اند
-                                            if (viewModel.canTransferCheque(payment)) {
+                                            if (viewModel.canPerform("cheques", StaffAction.EDIT) && viewModel.canTransferCheque(payment)) {
                                                 IconButton(onClick = { chequeToTransfer = payment }) {
                                                     Icon(
                                                         Icons.Default.SwapHoriz,
@@ -3973,10 +3978,12 @@ fun PatientDetailsView(
                                                     )
                                                 }
                                             }
-                                            IconButton(onClick = { paymentToEdit = payment }) {
+                                            if (payment.sourceSmsNativeId.isBlank() && payment.installmentSyncId.isBlank() &&
+                                                viewModel.canPerform("payments", StaffAction.EDIT)) IconButton(onClick = { paymentToEdit = payment }) {
                                                 Icon(Icons.Default.Edit, contentDescription = if (isPersian) "ویرایش پرداخت" else "Edit payment", tint = MaterialTheme.colorScheme.primary)
                                             }
-                                            IconButton(onClick = { paymentToDelete = payment }) {
+                                            if (payment.sourceSmsNativeId.isBlank() && viewModel.canPerform("payments", StaffAction.DELETE))
+                                                IconButton(onClick = { paymentToDelete = payment }) {
                                                 Icon(Icons.Default.Delete, contentDescription = if (isPersian) "حذف پرداخت" else "Delete payment", tint = MaterialTheme.colorScheme.error)
                                             }
                                         }
@@ -4344,10 +4351,11 @@ fun EditTreatmentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val cost = costStr.toEnglishLong()
-                    val discount = discountStr.toEnglishLong()
-                    if (title.isNotBlank()) {
-                        viewModel.updateTreatment(
+                    val cost = com.example.ui.components.amountDigitsOf(costStr).toLongOrNull() ?: return@Button
+                    val discount = if (discountStr.isBlank()) 0L else
+                        com.example.ui.components.amountDigitsOf(discountStr).toLongOrNull() ?: return@Button
+                    if (title.isNotBlank() && discount <= cost) {
+                        viewModel.saveEditedTreatment(
                             treatment.copy(
                                 title = title.trim(),
                                 cost = cost,
@@ -4358,10 +4366,12 @@ fun EditTreatmentDialog(
                                 stages = stages.trim(),
                                 assistantIds = com.example.ui.components.joinAssistantSyncIds(selectedAssistantSyncIds)
                             )
-                        )
-                        onDismiss()
+                        ) { saved -> if (saved) onDismiss() }
                     }
-                }
+                },
+                enabled = title.isNotBlank() &&
+                    com.example.ui.components.amountDigitsOf(costStr).isNotBlank() &&
+                    (discountStr.isBlank() || com.example.ui.components.amountDigitsOf(discountStr).isNotBlank())
             ) {
                 Text(if (isPersian) "ذخیره تغییرات" else "Save Changes")
             }
@@ -4684,7 +4694,8 @@ fun AddPaymentForm(
     var selectedAccountId by remember(editKey) { mutableStateOf(existingPayment?.bankAccountId) }
     var selectedDepositSmsId by remember { mutableStateOf<String?>(null) }
     val pendingDeposits by viewModel.unregisteredBankSmsList.collectAsStateWithLifecycle()
-    var savingSms by remember { mutableStateOf(false) }
+    var savingSms by remember(editKey) { mutableStateOf(false) }
+    val draftSyncId = rememberSaveable(editKey) { java.util.UUID.randomUUID().toString() }
     var smsSaveError by remember { mutableStateOf<String?>(null) }
     var paymentDate by remember(editKey) { mutableLongStateOf(existingPayment?.date ?: System.currentTimeMillis()) }
     val bankAccounts by viewModel.bankAccounts.collectAsStateWithLifecycle()
@@ -4795,7 +4806,15 @@ fun AddPaymentForm(
                 ).forEach { (type, labelText) ->
                     ElevatedFilterChip(
                         selected = paymentType == type,
-                        onClick = { paymentType = type },
+                        enabled = !savingSms && (existingPayment?.type != "CHEQUE" || type == "CHEQUE"),
+                        onClick = {
+                            if (paymentType != type) {
+                                selectedAccountId = null
+                                selectedDepositSmsId = null
+                                smsSaveError = null
+                            }
+                            paymentType = type
+                        },
                         label = { Text(labelText, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) },
                         modifier = Modifier.weight(1f)
                     )
@@ -5085,7 +5104,7 @@ fun AddPaymentForm(
                     attemptedSubmit = true
                     val amount = com.example.ui.components.parseGroupedAmount(amountStr)
                     val depositId = selectedDepositSmsId
-                    if (paymentType == "CARD" && existingPayment == null && depositId != null) {
+                    if (paymentType.isBankTransferMethod() && existingPayment == null && depositId != null) {
                         val sms = pendingDeposits.firstOrNull { it.smsNativeId == depositId }
                         val accountId = selectedAccountId
                         if (sms == null || accountId == null || sms.amountTomans != amount) {
@@ -5115,49 +5134,32 @@ fun AddPaymentForm(
                         )
                         return@Button
                     }
-                    if (amountError == null) {
-                        val dueTimestamp = if (paymentType == "CHEQUE") {
-                            existingPayment?.chequeDueDate ?: run {
-                                val days = chequeDueDays.toEnglishLong()
-                                System.currentTimeMillis() + (days * 24 * 60 * 60 * 1000L)
-                            }
-                        } else existingPayment?.chequeDueDate
-
-                        val assistantJoined = com.example.ui.components.joinAssistantSyncIds(selectedAssistantSyncIds)
-                        if (existingPayment != null) {
-                            viewModel.updatePayment(
-                                existingPayment.copy(
-                                    amount = amount,
-                                    type = paymentType,
-                                    bankAccountId = selectedAccountId,
-                                    chequeNumber = if (paymentType == "CHEQUE") (chequeNum.takeIf { it.isNotBlank() } ?: existingPayment.chequeNumber) else existingPayment.chequeNumber,
-                                    chequeDueDate = dueTimestamp,
-                                    date = paymentDate,
-                                    isCleared = if (paymentType == "CHEQUE") existingPayment.isCleared else true,
-                                    sayadiId = if (paymentType == "CHEQUE") (sayadiId.takeIf { it.isNotBlank() } ?: existingPayment.sayadiId) else existingPayment.sayadiId,
-                                    chequeBank = if (paymentType == "CHEQUE") (chequeBank.takeIf { it.isNotBlank() } ?: existingPayment.chequeBank) else existingPayment.chequeBank,
-                                    chequeDrawer = if (paymentType == "CHEQUE") (chequeDrawer.takeIf { it.isNotBlank() } ?: existingPayment.chequeDrawer) else existingPayment.chequeDrawer,
-                                    chequePhotoFileId = if (paymentType == "CHEQUE") chequePhotoFileId else existingPayment.chequePhotoFileId,
-                                    assistantIds = assistantJoined
-                                )
-                            )
-                        } else {
-                            viewModel.addPaymentWithAccount(
-                                bankAccountId = selectedAccountId,
-                                patientId = patientId,
-                                amount = amount,
-                                type = paymentType,
-                                chequeNum = if (paymentType == "CHEQUE") chequeNum else null,
-                                chequeDue = dueTimestamp,
-                                sayadiId = if (paymentType == "CHEQUE") sayadiId else null,
-                                chequeBank = if (paymentType == "CHEQUE") chequeBank else null,
-                                chequeDrawer = if (paymentType == "CHEQUE") chequeDrawer else null,
-                                chequePhotoFileId = if (paymentType == "CHEQUE") chequePhotoFileId else null,
-                                date = paymentDate,
-                                assistantIds = assistantJoined
-                            )
-                        }
-                        onSaved()
+                    if (amountError != null) return@Button
+                    if (paymentType.isBankTransferMethod() && selectedAccountId == null) {
+                        smsSaveError = if (isPersian) "حساب بانکی مقصد را انتخاب کنید" else "Select a receiving bank account"
+                        return@Button
+                    }
+                    val assistantJoined = com.example.ui.components.joinAssistantSyncIds(selectedAssistantSyncIds)
+                    val payment = existingPayment?.copy(
+                        amount = amount, type = paymentType, bankAccountId = selectedAccountId,
+                        date = paymentDate, assistantIds = assistantJoined,
+                        chequeNumber = chequeNum.takeIf { it.isNotBlank() } ?: existingPayment.chequeNumber,
+                        sayadiId = sayadiId.takeIf { it.isNotBlank() } ?: existingPayment.sayadiId,
+                        chequeBank = chequeBank.takeIf { it.isNotBlank() } ?: existingPayment.chequeBank,
+                        chequeDrawer = chequeDrawer.takeIf { it.isNotBlank() } ?: existingPayment.chequeDrawer,
+                        chequePhotoFileId = chequePhotoFileId
+                    ) ?: Payment(
+                        patientId = patientId, amount = amount, type = paymentType,
+                        bankAccountId = selectedAccountId, date = paymentDate,
+                        isCleared = paymentType != "CHEQUE", assistantIds = assistantJoined,
+                        syncId = draftSyncId
+                    )
+                    savingSms = true
+                    smsSaveError = null
+                    viewModel.savePatientPayment(payment) { saved ->
+                        savingSms = false
+                        if (saved) onSaved() else smsSaveError =
+                            if (isPersian) "رسید ذخیره نشد" else "The receipt was not saved"
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -5358,6 +5360,8 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
     var selectedAssistantSyncIds by remember { mutableStateOf(listOf<String>()) }
     var selectedUnit by remember { mutableStateOf("UNIT_1") }
     var selectedDurationMinutes by remember { mutableStateOf(30) }
+    var selectedDoctor by rememberSaveable { mutableStateOf("") }
+    var savingAppointment by remember { mutableStateOf(false) }
     // پیش‌فرض: نام دستیار فعال به‌صورت خودکار در تمام فعالیت‌ها وارد می‌شود (درخواست ۶)
     val defaultAssistantSyncIds by viewModel.activeAssistantSyncIdsFlow.collectAsStateWithLifecycle()
     LaunchedEffect(defaultAssistantSyncIds) {
@@ -5366,11 +5370,23 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
         }
     }
     val allStaffMembersForAppointments by viewModel.allStaffMembers.collectAsStateWithLifecycle()
+    val clinicSettings by viewModel.settings.collectAsStateWithLifecycle()
+    val doctorOptions = allStaffMembersForAppointments.filter { !it.isDeleted && it.role == "DOCTOR" }
 
     val isPersian = viewModel.isPersian.collectAsStateWithLifecycle().value
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = LocalSnackbarHostState.current
+    fun saveAppointment(appointment: Appointment, onSaved: () -> Unit) {
+        if (savingAppointment) return
+        savingAppointment = true
+        viewModel.addAppointment(
+            appointment.copy(doctorSyncId = selectedDoctor.ifBlank { clinicSettings.activeDoctorSyncId }),
+            onSaved = { savingAppointment = false; onSaved() },
+            onFailure = { savingAppointment = false }
+        )
+    }
+
     val filteredAppointments = appointments.filter { appt ->
         val matchesQuery = appt.patientName.contains(searchQuery, ignoreCase = true) ||
                 appt.treatmentType.contains(searchQuery, ignoreCase = true) ||
@@ -5397,7 +5413,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
 
         // فیلتر یونیت/صندلی — نوبت‌های بدون یونیت (رکوردهای قدیمی) به‌عنوان یونیت ۱ در نظر گرفته می‌شوند
         val matchesUnit = selectedUnitFilter == "ALL" || (appt.unit ?: "UNIT_1") == selectedUnitFilter
-        matchesQuery && matchesFilter && matchesUnit
+        !appt.isDeleted && matchesQuery && matchesFilter && matchesUnit
     }.sortedBy { it.date } // نوبت‌ها به ترتیب ساعت و روز
 
     // گروه‌بندی نوبت‌ها بر اساس روز — هر روز در یک کادر مجزا نمایش داده می‌شود
@@ -5867,7 +5883,18 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                         )
                     }
 
+                    if (doctorOptions.isNotEmpty()) {
+                        Text(if (isPersian) "پزشک نوبت" else "Clinician")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            doctorOptions.forEach { doctor ->
+                                FilterChip(selectedDoctor.ifBlank { clinicSettings.activeDoctorSyncId } == doctor.syncId,
+                                    onClick = { selectedDoctor = doctor.syncId }, label = { Text(doctor.fullName) })
+                            }
+                        }
+                    }
                     Button(
+                        enabled = !savingAppointment,
                         onClick = {
                             val pat = selectedPatient
                             if (pat != null) {
@@ -5885,7 +5912,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                                     if (conflictResult.hasConflict) {
                                         showHolidayConfirmQuestionDialog = conflictResult.messageFa to targetCalculatedMills
                                     } else {
-                                    viewModel.addAppointment(
+                                    saveAppointment(
                                         Appointment(
                                             patientId = pat.id,
                                             patientName = pat.name,
@@ -5897,7 +5924,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                                             plannedTreatmentIds = selectedTreatmentIds.joinToString(","),
                                             assistantIds = com.example.ui.components.joinAssistantSyncIds(selectedAssistantSyncIds)
                                         )
-                                    )
+                                    ) {
                                     showForm = false
                                     selectedPatient = null
                                     note = ""
@@ -5906,6 +5933,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                                     selectedDateMills = null
                                     selectedUnit = "UNIT_1"
                                     selectedDurationMinutes = 30
+                                    }
                                 }
                             }
                             }
@@ -5913,7 +5941,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp)
                     ) {
-                        Text(if (isPersian) "تایید و ذخیره اطلاعات" else "Confirm & Save Information", fontWeight = FontWeight.Bold)
+                        Text(if (isPersian) "ثبت نوبت" else "Save appointment", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -5977,7 +6005,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                                         showHolidayConfirmQuestionDialog = conflictResult.messageFa to dateMills
                                         return@Button
                                     } else {
-                                    viewModel.addAppointment(
+                                    saveAppointment(
                                         Appointment(
                                             patientId = pat.id,
                                             patientName = pat.name,
@@ -5989,7 +6017,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                                             plannedTreatmentIds = selectedTreatmentIds.joinToString(","),
                                             assistantIds = com.example.ui.components.joinAssistantSyncIds(selectedAssistantSyncIds)
                                         )
-                                    )
+                                    ) {
                                     showForm = false
                                     selectedPatient = null
                                     note = ""
@@ -5997,6 +6025,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                                     selectedAssistantSyncIds = emptyList()
                                     selectedUnit = "UNIT_1"
                                     selectedDurationMinutes = 30
+                                    }
                                 }
                             }
                                 showHolidayConfirmQuestionDialog = null
@@ -6324,11 +6353,10 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                                                     DropdownMenuItem(
                                                         text = { Text(value, fontSize = 12.sp) },
                                                         onClick = {
-                                                            viewModel.updateAppointment(appt.copy(status = key, isCompleted = (key == "COMPLETED")))
-                                                            statusDropdownExpanded = false
-                                                            if (key == "COMPLETED") {
-                                                                apptToComplete = appt // For navigating to treatment plan
+                                                            viewModel.updateAppointment(appt.copy(status = key, isCompleted = key == "COMPLETED", isArchived = appt.isArchived && key == "COMPLETED")) { saved ->
+                                                                if (key == "COMPLETED") apptToComplete = saved
                                                             }
+                                                            statusDropdownExpanded = false
                                                         }
                                                     )
                                                 }
@@ -6528,15 +6556,12 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                     Button(
                         onClick = {
                             val currentAppt = apptToComplete!!
-                            viewModel.archiveAppointment(currentAppt)
-                            
-                            // Navigation
-                            val patient = patients.firstOrNull { it.id == currentAppt.patientId }
-                            if (patient != null && viewModel.hasModuleAccess("billing")) {
-                                viewModel.navigateTo(DentalRoute.PatientDetail.createRoute(patient.syncId, "payments"))
+                            viewModel.archiveAppointment(currentAppt) { saved ->
+                                if (viewModel.hasModuleAccess("billing") && viewModel.hasModuleAccess("patients")) {
+                                    viewModel.navigateTo(DentalRoute.PatientDetail.createRoute(saved.patientSyncId, "payments"))
+                                }
+                                apptToComplete = null
                             }
-                            
-                            apptToComplete = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
                     ) { Text(if (isPersian) "انتقال به بخش مالی" else "Go to Financial") }
@@ -6547,8 +6572,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                             viewModel.archiveAppointment(currentAppt)
                             
                             // Generate combined prescription
-                            val txIds = currentAppt.plannedTreatmentIds.split(",").mapNotNull { it.trim().toLongOrNull() }
-                            val sessionTreatments = allTreatments.filter { txIds.contains(it.id) }
+                            val sessionTreatments = currentAppt.linkedTreatments(allTreatments)
                             val rxPatient = patients.find { it.id == currentAppt.patientId }
                             
                             var cAnalgesic = mutableSetOf<String>()
@@ -6860,8 +6884,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                             Text(if (isPersian) "ویرایش تراپی‌های جلسه" else "Manage Session Therapies", fontSize = 10.sp)
                         }
                     }
-                    val plannedIds = remember(appt.plannedTreatmentIds) { appt.plannedTreatmentIds.split(",").mapNotNull { it.toLongOrNull() }.toSet() }
-                    val sessionTreatments = patientTreatments.filter { plannedIds.contains(it.id) }
+                    val sessionTreatments = appt.linkedTreatments(patientTreatments)
 
                     if (sessionTreatments.isEmpty()) {
                         Card(
@@ -7480,7 +7503,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                 Button(
                     onClick = {
                         if (sessionFinishConfirmed && !appt.isArchived) {
-                            viewModel.archiveAppointment(appt)
+                            viewModel.archiveAppointment(appt.copy(treatmentType = editTxType, note = editNotes)) { sessionAppointment = null }
                             val rxPatient = patients.find { it.id == appt.patientId }
                             val baseSuggestion = com.example.data.PrescriptionKnowledgeBase.suggest(editTxType, "تکمیل جلسه") ?: com.example.data.DrugPrescription()
                             val baseWithNotes = baseSuggestion.copy(notes = if (editNotes.isNotBlank()) "${baseSuggestion.notes}\n$editNotes".trim() else baseSuggestion.notes)
@@ -7492,9 +7515,8 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                             val dummyTx = com.example.data.Treatment(id = 0L, patientId = appt.patientId, title = editTxType.ifBlank { "تکمیل جلسه درمان" }, cost = 0)
                             pendingRxForAppt = PendingRxPopup(treatment = dummyTx, stageName = "تکمیل و آرشیو جلسه", prescription = adjusted, patient = rxPatient)
                         } else {
-                            viewModel.updateAppointment(appt.copy(treatmentType = editTxType, note = editNotes, isCompleted = sessionFinishConfirmed))
+                            viewModel.updateAppointment(appt.copy(treatmentType = editTxType, note = editNotes, isCompleted = sessionFinishConfirmed)) { sessionAppointment = null }
                         }
-                        sessionAppointment = null
                     },
                     shape = RoundedCornerShape(8.dp)
                 ) { Text(viewModel.label("save"), fontWeight = FontWeight.Bold) }

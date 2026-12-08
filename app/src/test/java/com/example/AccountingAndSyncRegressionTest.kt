@@ -112,11 +112,49 @@ class AccountingAndSyncRegressionTest {
         val p1 = Patient(name = "Same"); val p2 = Patient(name = "Same")
         val id1 = repo.insertPatient(p1); val id2 = repo.insertPatient(p2)
         repo.insertAppointment(Appointment(patientId = id1, patientName = "Same", treatmentType = "Test", date = 1))
-        repo.insertAppointment(Appointment(patientId = id2, patientName = "Same", treatmentType = "Test", date = 2))
+        repo.insertAppointment(Appointment(patientId = id2, patientName = "Same", treatmentType = "Test", date = 3600001L))
         repo.deletePatientCascading(p1.copy(id = id1))
         val remaining = db.appointmentDao().getAllList()
         assertEquals(1, remaining.size); assertEquals(id2, remaining.single().patientId)
     }
+    @Test fun repeatInstallmentPaymentPostsOnceAndDeletingReceiptReopensIt() = runBlocking<Unit> {
+        val installment = Installment(patientId = patient, amount = 500, dueDate = 1L)
+        repo.insertInstallment(installment)
+        assertTrue(repo.payInstallment(installment.syncId, "CARD_TRANSFER", bank))
+        assertTrue(repo.payInstallment(installment.syncId, "CARD_TRANSFER", bank))
+        val receipt = db.paymentDao().getAllList().single()
+        assertEquals(installment.syncId, receipt.installmentSyncId)
+        assertEquals(1_500L, balance())
+        repo.deletePayment(receipt)
+        assertEquals(1_000L, balance())
+        assertFalse(db.installmentDao().getBySyncId(installment.syncId)!!.isPaid)
+    }
+
+    @Test fun disallowsOverlapAcrossChairsAndKeepsStableAppointmentEdits() = runBlocking<Unit> {
+        val originalId = repo.insertAppointment(Appointment(patientId = patient, patientName = "Patient",
+            treatmentType = "Exam", date = 3_600_000L, unit = "UNIT_1", doctorSyncId = "doctor"))
+        val otherPatient = repo.insertPatient(Patient(name = "Other"))
+        val conflict = runCatching { repo.insertAppointment(Appointment(patientId = otherPatient, patientName = "Other",
+            treatmentType = "Exam", date = 3_900_000L, unit = "UNIT_2", doctorSyncId = "doctor")) }
+        assertEquals("APPOINTMENT_CONFLICT", conflict.exceptionOrNull()?.message)
+        val before = db.appointmentDao().getById(originalId)!!
+        val archived = repo.updateAppointment(before.copy(isArchived = true, note = "checked"))
+        assertTrue(archived.updatedAt > before.updatedAt)
+        assertEquals("COMPLETED", archived.status)
+        assertEquals("checked", archived.note)
+    }
+
+    @Test fun deletingPatientLeavesUnresolvedAppointmentOfSameNamedPatient() = runBlocking<Unit> {
+        val first = db.patientDao().getPatientById(patient)!!
+        val secondId = repo.insertPatient(Patient(name = first.name))
+        val second = db.patientDao().getPatientById(secondId)!!
+        db.appointmentDao().insertAppointment(Appointment(
+            patientId = 0, patientSyncId = second.syncId, patientName = first.name, date = 1L, treatmentType = "Exam"
+        ))
+        assertTrue(repo.deletePatientCascading(first))
+        assertEquals(second.syncId, db.appointmentDao().getAllList().single().patientSyncId)
+    }
+
     @Test fun overflowingPaymentRollsBackBothBankAndPayment() = runBlocking<Unit> {
         try { repo.insertPayment(Payment(patientId = patient, amount = Long.MAX_VALUE, type = "CARD", bankAccountId = bank)); fail("Overflow must be rejected") }
         catch (_: ArithmeticException) { }

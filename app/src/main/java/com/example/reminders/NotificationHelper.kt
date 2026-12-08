@@ -65,19 +65,33 @@ fun canPostNotifications(context: Context): Boolean {
     return NotificationManagerCompat.from(context).areNotificationsEnabled()
 }
 
-fun showAppointmentReminder(context: Context, notificationId: Int, patientName: String, timeText: String) {
+private val appointmentNotificationLock = Any()
+
+internal fun showAppointmentReminder(context: Context, appointment: com.example.data.Appointment, timeText: String) {
     if (!canPostNotifications(context)) return
-    ensureNotificationChannels(context)
-    val notification = NotificationCompat.Builder(context, CHANNEL_APPOINTMENTS)
-        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-        .setSmallIcon(R.mipmap.ic_launcher)
-        .setContentTitle("یادآوری نوبت مطب")
-        .setContentText("نوبت در $timeText")
-        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-        .setAutoCancel(true)
-        .setContentIntent(openAppPendingIntent(context, notificationId))
-        .build()
-    postNotificationSafely(context, notificationId, notification)
+    synchronized(appointmentNotificationLock) {
+        val prefs = context.getSharedPreferences("appointment_notifications", Context.MODE_PRIVATE)
+        val key = "appointment_" + appointment.syncId
+        if (prefs.getLong(key, -1) == appointment.date) return
+        val notificationId = "appt_${appointment.id}".hashCode()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("EXTRA_APPOINTMENT_SYNC_ID", appointment.syncId)
+        }
+        val open = PendingIntent.getActivity(context, notificationId, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        ensureNotificationChannels(context)
+        val notification = NotificationCompat.Builder(context, CHANNEL_APPOINTMENTS)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("یادآوری نوبت مطب")
+            .setContentText("نوبت در $timeText")
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        postNotificationSafely(context, notificationId, notification)
+        prefs.edit().putLong(key, appointment.date).apply()
+    }
 }
 
 fun showChequeDueReminder(context: Context, notificationId: Int, patientName: String, amountText: String, dueText: String) {

@@ -44,10 +44,10 @@ class AppointmentsWidgetProvider : AppWidgetProvider() {
                 val cal = Calendar.getInstance()
                 cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0)
                 val startOfDay = cal.timeInMillis
-                val endOfDay = startOfDay + 24 * 60 * 60 * 1000L
+                val endOfDay = (cal.clone() as Calendar).apply { add(Calendar.DATE, 1) }.timeInMillis
 
                 val todays = appointments
-                    .filter { !it.isArchived && it.date in startOfDay until endOfDay }
+                    .filter { !it.isDeleted && !it.isArchived && it.status != "CANCELED" && it.date in startOfDay until endOfDay }
                     .sortedBy { it.date }
 
                 val views = RemoteViews(context.packageName, R.layout.widget_appointments)
@@ -67,7 +67,7 @@ class AppointmentsWidgetProvider : AppWidgetProvider() {
                 }
                 views.setViewVisibility(R.id.widget_empty_state, if (todays.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE)
 
-                val openAppIntent = Intent(context, MainActivity::class.java)
+                val openAppIntent = Intent(context, MainActivity::class.java).putExtra("EXTRA_OPEN_APPOINTMENTS", true)
                 val pendingIntent = PendingIntent.getActivity(
                     context, 0, openAppIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

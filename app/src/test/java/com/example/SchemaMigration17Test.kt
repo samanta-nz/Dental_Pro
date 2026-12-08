@@ -50,7 +50,7 @@ class SchemaMigration17Test {
         try {
             db.openHelper.readableDatabase.query("select count(*) from patients").use { it.moveToFirst(); assertEquals(1, it.getInt(0)) }
             db.openHelper.readableDatabase.query("select sourceSyncId from financial_ledger").use { it.moveToFirst(); assertEquals("old-payments", it.getString(0)) }
-            assertEquals(17, db.openHelper.readableDatabase.version)
+            assertEquals(AppDatabase.DB_VERSION, db.openHelper.readableDatabase.version)
         } finally { db.close(); context.deleteDatabase(name) }
     }
     @Test fun logoutSecretCleanupRetainsTheDatabaseKey() {

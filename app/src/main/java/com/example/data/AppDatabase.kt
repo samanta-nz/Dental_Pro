@@ -130,11 +130,14 @@ interface AppointmentDao {
     @Delete
     suspend fun deleteAppointment(appointment: Appointment)
 
-    @Query("DELETE FROM appointments WHERE patientId = :patientId OR ((patientId IS NULL OR patientId = 0) AND patientName = :patientName)")
-    suspend fun deleteAppointmentsForPatient(patientId: Long, patientName: String)
+    @Query("DELETE FROM appointments WHERE (patientSyncId = :patientSyncId AND :patientSyncId != '') OR (patientId = :patientId AND patientSyncId = '')")
+    suspend fun deleteAppointmentsForPatient(patientId: Long, patientSyncId: String)
 
-    @Query("SELECT * FROM appointments WHERE patientId = :patientId OR ((patientId IS NULL OR patientId = 0) AND patientName = :patientName)")
-    suspend fun getAppointmentsForPatientOnce(patientId: Long, patientName: String): List<Appointment>
+    @Query("SELECT * FROM appointments WHERE (patientSyncId = :patientSyncId AND :patientSyncId != '') OR (patientId = :patientId AND patientSyncId = '')")
+    suspend fun getAppointmentsForPatientOnce(patientId: Long, patientSyncId: String): List<Appointment>
+    @Query("SELECT * FROM appointments WHERE date >= :from AND date < :until AND isDeleted = 0 AND isArchived = 0 AND isCompleted = 0 AND status NOT IN ('CANCELED','COMPLETED')")
+    suspend fun activeInRange(from: Long, until: Long): List<Appointment>
+
 }
 
 @Dao

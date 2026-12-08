@@ -3,6 +3,7 @@ package com.example.util
 import com.example.data.Appointment
 import com.example.data.effectiveDurationMinutes
 import com.example.data.normalizedUnit
+import com.example.data.occupiesSlot
 
 data class ConflictResult(
     val hasConflict: Boolean,
@@ -25,7 +26,9 @@ object AppointmentConflictDetector {
         durationMinutes: Int = 30,
         excludeAppointmentId: Long? = null,
         existingAppointments: List<Appointment>,
-        unit: String? = null
+        unit: String? = null,
+        patientId: Long? = null,
+        doctorSyncId: String? = null
     ): ConflictResult {
         val newStart = targetDate
         val newEnd = newStart + (durationMinutes.coerceAtLeast(10) * 60 * 1000L)
@@ -33,9 +36,11 @@ object AppointmentConflictDetector {
 
         for (existing in existingAppointments) {
             if (existing.id == excludeAppointmentId) continue
-            if (existing.isDeleted) continue
-            if (existing.status.equals("CANCELED", ignoreCase = true)) continue
-            if (existing.normalizedUnit() != proposedUnit) continue
+            if (!existing.occupiesSlot()) continue
+            val sameUnit = existing.normalizedUnit() == proposedUnit
+            val samePatient = patientId != null && existing.patientId == patientId
+            val sameDoctor = !doctorSyncId.isNullOrBlank() && existing.doctorSyncId == doctorSyncId
+            if (!sameUnit && !samePatient && !sameDoctor) continue
 
             val existingStart = existing.date
             val existingDuration = existing.effectiveDurationMinutes

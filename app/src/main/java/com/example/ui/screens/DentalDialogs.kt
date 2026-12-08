@@ -2056,6 +2056,8 @@ fun PayInstallmentDialog(
     val bankAccounts by viewModel.bankAccounts.collectAsStateWithLifecycle()
     var method by remember(installment.id) { mutableStateOf("CASH") }
     var selectedAccountId by remember(installment.id) { mutableStateOf<Long?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2083,14 +2085,14 @@ fun PayInstallmentDialog(
                     ).forEach { (key, labelTxt) ->
                         FilterChip(
                             selected = method == key,
-                            onClick = { method = key },
+                            onClick = { method = key; selectedAccountId = null },
                             label = { Text(labelTxt, fontSize = 10.sp) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                if (method != "CASH") {
-                    val accounts = bankAccounts.filter { !it.isDeleted }
+                if (method != "POS") {
+                    val accounts = bankAccounts.filter { !it.isDeleted && it.isCashFund == (method == "CASH") }
                     if (accounts.isEmpty()) {
                         Text(
                             text = if (isPersian) "حساب بانکی تعریف نشده است." else "No bank accounts defined.",
@@ -2124,14 +2126,19 @@ fun PayInstallmentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    viewModel.payInstallmentWithTransaction(installment, method, if (method == "CASH") null else selectedAccountId)
-                    onDismiss()
+                    saving = true
+                    failed = false
+                    viewModel.payInstallmentWithTransaction(installment, method, selectedAccountId) { saved ->
+                        saving = false
+                        if (saved) onDismiss() else failed = true
+                    }
                 },
-                enabled = method == "CASH" || selectedAccountId != null
+                enabled = !saving && (method == "CASH" || method == "POS" || selectedAccountId != null)
             ) { Text(if (isPersian) "ثبت پرداخت" else "Pay", fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(if (isPersian) "انصراف" else "Cancel") }
+            if (failed) Text(if (isPersian) "پرداخت ذخیره نشد" else "Payment was not saved", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = onDismiss, enabled = !saving) { Text(if (isPersian) "انصراف" else "Cancel") }
         }
     )
 }
@@ -2347,22 +2354,22 @@ fun joinStageMarkers(markers: List<String>): String {
 private const val STAGE_SESSION_DELIM = "::"
 
 /** خواندن نگاشت «مرحله → شناسهٔ جلسه» از رشتهٔ ذخیره‌شده. */
-fun parseStageSessions(raw: String): Map<String, Long> {
+fun parseStageSessions(raw: String): Map<String, String> {
     if (raw.isBlank()) return emptyMap()
-    val out = LinkedHashMap<String, Long>()
+    val out = LinkedHashMap<String, String>()
     parseStageMarkers(raw).forEach { entry ->
         val idx = entry.indexOf(STAGE_SESSION_DELIM)
         if (idx > 0) {
-            val id = entry.substring(0, idx).trim().toLongOrNull()
+            val id = entry.substring(0, idx).trim()
             val stage = entry.substring(idx + STAGE_SESSION_DELIM.length).trim()
-            if (id != null && stage.isNotBlank()) out[stage] = id
+            if (id.isNotBlank() && stage.isNotBlank()) out[stage] = id
         }
     }
     return out
 }
 
 /** سریال‌سازی نگاشت «مرحله → شناسهٔ جلسه». */
-fun joinStageSessions(map: Map<String, Long>): String =
+fun joinStageSessions(map: Map<String, String>): String =
     joinStageMarkers(map.map { (stage, id) -> "$id$STAGE_SESSION_DELIM$stage" })
 
 // انتقالِ چک (اندورس) با اثرِ حسابداری: به هزینه ⇒ ExpensePayment چکی روی همان

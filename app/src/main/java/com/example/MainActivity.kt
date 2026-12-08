@@ -46,15 +46,33 @@ class MainActivity : FragmentActivity() {
     viewModel.onAppForegrounded()
   }
 
-  /** برداشت کد OAuth (dental://app?code=...) از Deep Link. */
   private fun handleDeepLink(intent: android.content.Intent?) {
-    try {
-      val uri = intent?.data ?: return
-      if (uri.scheme != "dental" || uri.host != "app") return
-      val code = uri.getQueryParameter("code")
-      if (!code.isNullOrBlank()) viewModel.handleOAuthCallback(code)
-    } catch (e: Exception) {
-      // deep link بی‌اهمیت — نادیده گرفته می‌شود
+    if (intent == null) return
+    val tokenPattern = Regex("[A-Za-z0-9_-]{1,80}")
+    val appointment = intent.getStringExtra("EXTRA_APPOINTMENT_SYNC_ID")
+    if (appointment != null && tokenPattern.matches(appointment)) {
+      viewModel.navigateTo("appointment/" + appointment)
+      return
+    }
+    if (intent.getBooleanExtra("EXTRA_OPEN_APPOINTMENTS", false)) {
+      viewModel.navigateTo("appointments")
+      return
+    }
+    val uri = intent.data ?: return
+    if (uri.scheme != "dental" || uri.host != "app") return
+    val code = uri.getQueryParameter("code")
+    if (!code.isNullOrBlank() && uri.pathSegments.isEmpty()) {
+      viewModel.handleOAuthCallback(code)
+      return
+    }
+    val parts = uri.pathSegments
+    when {
+      parts.size == 2 && parts.first() == "patient" && tokenPattern.matches(parts[1]) && parts[1].any { !it.isDigit() } ->
+        viewModel.navigateTo(com.example.ui.navigation.DentalRoute.PatientDetail.createRoute(parts[1]))
+      parts.size == 2 && parts.first() == "appointment" && tokenPattern.matches(parts[1]) ->
+        viewModel.navigateTo("appointment/" + parts[1])
+      parts.size == 1 && parts[0] in setOf("dashboard", "patients", "appointments", "more") ->
+        viewModel.navigateTo(parts[0])
     }
   }
 

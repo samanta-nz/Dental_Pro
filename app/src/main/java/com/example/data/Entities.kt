@@ -189,6 +189,14 @@ data class Appointment(
     val isDeleted: Boolean = false
 )
 
+fun Appointment.occupiesSlot(): Boolean =
+    !isDeleted && !isArchived && !isCompleted && status !in setOf("CANCELED", "COMPLETED")
+
+fun Appointment.linkedTreatments(treatments: List<Treatment>): List<Treatment> {
+    val ids = plannedTreatmentSyncIds.split(",").filter { it.isNotBlank() }.toSet()
+    return treatments.filter { it.patientId == patientId && !it.isDeleted && it.syncId in ids }
+}
+
 fun Appointment.normalizedUnit(): String = unit?.takeIf { it.isNotBlank() } ?: "UNIT_1"
 
 val Appointment.effectiveDurationMinutes: Int

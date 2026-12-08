@@ -1,5 +1,6 @@
 package com.example.reminders
 
+import com.example.data.occupiesSlot
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -27,7 +28,7 @@ class AppointmentAlarmReceiver : BroadcastReceiver() {
                 if (expectedDate != appointment.date) return@launch
                 val formatted = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                     .format(java.util.Date(appointment.date))
-                showAppointmentReminder(app, "appt_$id".hashCode(), appointment.patientName, formatted)
+                showAppointmentReminder(app, appointment, formatted)
             } catch (e: Exception) {
                 Log.e("AppointmentAlarm", "Could not display appointment reminder", e)
             } finally {
@@ -39,7 +40,12 @@ class AppointmentAlarmReceiver : BroadcastReceiver() {
     companion object {
         fun reschedule(context: Context, appointment: Appointment) {
             cancelReminder(context, appointment.id)
-            if (appointment.canScheduleReminder()) {
+            val now = System.currentTimeMillis()
+            if (!appointment.canScheduleReminder() || appointment.date <= now) return
+            if (appointment.date <= now + 60 * 60_000L) {
+                val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(appointment.date))
+                showAppointmentReminder(context, appointment, time)
+            } else {
                 scheduleExactReminder(context, appointment.id, appointment.patientName, appointment.date)
             }
         }
@@ -100,4 +106,4 @@ class AppointmentAlarmReceiver : BroadcastReceiver() {
 }
 
 internal fun Appointment.canScheduleReminder(): Boolean =
-    !isCompleted && !isArchived && !isDeleted && status != "CANCELED"
+    occupiesSlot()

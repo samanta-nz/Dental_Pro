@@ -39,12 +39,8 @@ class ReminderCheckWorker(context: Context, params: WorkerParameters) : Coroutin
 
             val appointments = repository.allAppointments.first()
             appointments
-                .filter { it.canScheduleReminder() && it.date in now..in24h }
-                .forEach { appt ->
-                    AppointmentAlarmReceiver.reschedule(applicationContext, appt)
-                    val timeText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(appt.date))
-                    showAppointmentReminder(applicationContext, notificationId = "appt_${appt.id}".hashCode(), patientName = appt.patientName, timeText = timeText)
-                }
+                .filter { it.canScheduleReminder() && it.date > now && it.date <= now + 3 * 24 * 60 * 60_000L }
+                .forEach { AppointmentAlarmReceiver.reschedule(applicationContext, it) }
 
 
             val payments = repository.allPayments.first()
