@@ -2707,6 +2707,8 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     fun addPatientDocument(patientId: Long, localFilePath: String, docType: String, title: String = "", notes: String = "") {
         if (!authorizeDomain("patients", "ADD_PATIENT_DOCUMENT")) return
         viewModelScope.launch(Dispatchers.IO) {
+            val file = File(localFilePath)
+            if (!file.isFile || !file.canRead() || file.length() == 0L) return@launch
             isMediaUploading.value = true
             try {
                 val patientSyncId = patients.value.find { it.id == patientId }?.syncId ?: ""

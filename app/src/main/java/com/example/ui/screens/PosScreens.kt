@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.data.isCashFund
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,7 +51,7 @@ fun PosSettlementDialog(
     var selectedAccountId by remember(dayToSettle) { mutableStateOf<Long?>(null) }
     var expandedArchiveDay by remember { mutableStateOf<String?>(null) }
 
-    val activeAccounts = bankAccounts.filter { !it.isDeleted }
+    val activeAccounts = bankAccounts.filter { !it.isDeleted && !it.isCashFund }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -168,9 +169,12 @@ fun PosSettlementDialog(
                         ) {
                             items(archive, key = { it.first }) { (dayKey, rows) ->
                                 val daySum = rows.sumOf { it.amount }
-                                val accountName = rows.firstOrNull()?.bankAccountId?.let { accId ->
-                                    bankAccounts.find { it.id == accId }?.bankName
-                                } ?: t("نامشخص", "Unknown")
+                                val byAccount = rows.groupBy { it.bankAccountId }
+                                fun accountLabel(id: Long?): String {
+                                    val account = bankAccounts.firstOrNull { it.id == id } ?: return t("نامشخص", "Unknown")
+                                    val suffix = account.cardNumber.ifBlank { account.accountNumber }.takeLast(4)
+                                    return listOf(account.bankName, suffix).filter { it.isNotBlank() }.joinToString(" · ")
+                                }
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp),
@@ -184,12 +188,13 @@ fun PosSettlementDialog(
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(t("تاریخ: $dayKey", "Date: $dayKey"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                Text(
-                                                    text = t("واریز به: $accountName", "Deposited to: $accountName"),
-                                                    fontSize = 10.sp,
-                                                    color = Color(0xFF2E7D32),
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
+                                                byAccount.forEach { (id, payments) ->
+                                                    Text(
+                                                        "${accountLabel(id)} · ${formatAmount(payments.sumOf { it.amount })} $currency",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                             Text(
                                                 text = "${formatAmount(daySum)} $currency",

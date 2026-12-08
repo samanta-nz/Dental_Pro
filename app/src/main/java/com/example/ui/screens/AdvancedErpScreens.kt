@@ -1361,7 +1361,7 @@ fun ClinicalDocumentsTab(
     }
 
     fun handleAddScan() {
-        val imgStr = selectedImageFileId ?: ""
+        val imgStr = selectedImageFileId ?: return
         viewModel.addPatientDocument(
             patientId = patient.id,
             localFilePath = imgStr,
@@ -1421,7 +1421,7 @@ fun ClinicalDocumentsTab(
     }
 
     val latestSignatureDoc = remember(consentsList) {
-        consentsList.lastOrNull { doc ->
+        consentsList.firstOrNull { doc ->
             !doc.fileId.isNullOrBlank()
         }
     }
@@ -1948,11 +1948,16 @@ fun ClinicalDocumentsTab(
     }
 
     if (showAddDialog) {
+        val scanPreview = remember(selectedImageFileId) { decodeLocalThumbnail(selectedImageFileId) }
+        val isUploadingScan by viewModel.isMediaUploading.collectAsStateWithLifecycle()
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             title = { Text(if (isPersian) "اسکن رادیوگرافی و تصویربرداری پرونده" else "Capture Clinical Radiography Scan", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()).imePadding(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(text = if (isPersian) "نوع تصویر یا اسکن دندانپزشکی را انتخاب کنید:" else "Choose Scan/Capture Modality Template:", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -2001,12 +2006,9 @@ fun ClinicalDocumentsTab(
                         }
                     }
 
-                    val isUploadingScan by viewModel.isMediaUploading.collectAsStateWithLifecycle()
                     DocumentUploadProgressBar(isUploading = isUploadingScan, isPersian = isPersian)
 
-                    selectedImageFileId?.let { localPath ->
-                        val previewBitmap = remember(localPath) { decodeLocalThumbnail(localPath) }
-                        if (previewBitmap != null) {
+                    if (scanPreview != null) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2016,10 +2018,10 @@ fun ClinicalDocumentsTab(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Image(
-                                    bitmap = previewBitmap.asImageBitmap(),
+                                    bitmap = scanPreview.asImageBitmap(),
                                     contentDescription = "Preview",
                                     modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
+                                    contentScale = ContentScale.Fit
                                 )
                                 Text(
                                     text = if (isPersian) "تصویر انتخاب شد" else "Image selected",
@@ -2032,12 +2034,13 @@ fun ClinicalDocumentsTab(
                                         .align(Alignment.BottomCenter)
                                 )
                             }
-                        }
+                    } else if (selectedImageFileId != null) {
+                        Text(if (isPersian) "تصویر قابل خواندن نیست" else "Unable to read the image", color = MaterialTheme.colorScheme.error)
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = { handleAddScan() }) {
+                Button(onClick = { handleAddScan() }, enabled = scanPreview != null && !isUploadingScan) {
                     Text(if (isPersian) "ثبت در پرونده" else "Record & Store File")
                 }
             },

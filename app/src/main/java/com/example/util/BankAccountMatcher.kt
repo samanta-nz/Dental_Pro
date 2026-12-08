@@ -1,5 +1,6 @@
 package com.example.util
 
+import com.example.data.isCashFund
 import com.example.data.BankAccount
 
 /** Returns a suggestion only when one eligible account matches the digits in the SMS. */

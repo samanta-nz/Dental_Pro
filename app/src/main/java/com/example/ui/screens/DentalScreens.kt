@@ -1049,7 +1049,7 @@ fun PatientsScreen(viewModel: DentalViewModel) {
     var patientToArchive by remember { mutableStateOf<Patient?>(null) }
     var patientToUnarchive by remember { mutableStateOf<Patient?>(null) }
 
-    var filterCategory by remember { mutableStateOf("CURRENT") }
+    var filterCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("ALL") }
 
     // منبع لیست: اگر در حالت آرشیو هستیم فقط بایگانی‌شده‌ها، وگرنه فقط بایگانی‌نشده‌ها
     val activePatientList = remember(patients) { patients.filter { !it.isDeleted && !it.isArchived } }
@@ -1413,6 +1413,7 @@ fun PatientListItem(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1438,9 +1439,14 @@ fun PatientListItem(
                         )
                     }
                 }
-                Column {
-                    Text(text = getPatientFormattedName(patient.name, patient.gender, isPersian), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(text = patient.phone, fontSize = 12.sp, color = Color.Gray)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = getPatientFormattedName(patient.name, patient.gender, isPersian),
+                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(text = patient.phone, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (isArchivedView) {
                         Text(
                             text = if (isPersian) "در آرشیو" else "Archived",
@@ -1464,7 +1470,7 @@ fun PatientListItem(
                     }
                 }
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.LightGray)
+                    Icon(Icons.Default.Delete, contentDescription = if (isPersian) "حذف بیمار" else "Delete patient", tint = Color.LightGray)
                 }
             }
         }
