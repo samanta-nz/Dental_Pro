@@ -453,11 +453,9 @@ private fun StaffEditDialog(
                     if (fullName.isNotBlank()) {
                         if (existing == null) {
                             viewModel.insertStaffMember(
-                                StaffMember(fullName = fullName.trim(), role = role, phone = phone.trim())
+                                StaffMember(fullName = fullName.trim(), role = role, phone = phone.trim()),
+                                photoPath = pendingPhotoLocalPath
                             )
-                            // Note: the photo for a brand-new staff member is uploaded on the
-                            // next edit once the record (and its id) exists — same two-step
-                            // pattern the app already uses elsewhere for freshly created records.
                         } else {
                             val updated = existing.copy(fullName = fullName.trim(), role = role, phone = phone.trim())
                             viewModel.updateStaffMember(updated)

@@ -5824,13 +5824,17 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
             if (showHolidayConfirmQuestionDialog != null) {
                 val (reason, dateMills) = showHolidayConfirmQuestionDialog!!
                 val dateVerbal = viewModel.formatDateFullVerbal(dateMills)
+                val hasConflict = com.example.util.AppointmentConflictDetector.checkConflict(
+                    targetDate = dateMills, durationMinutes = selectedDurationMinutes,
+                    existingAppointments = appointments, unit = selectedUnit
+                ).hasConflict
                 AlertDialog(
                     onDismissRequest = { showHolidayConfirmQuestionDialog = null },
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFD32F2F))
                             Text(
-                                text = if (isPersian) "ثبت نوبت در روز تعطیل / غیرکاری" else "Book Appointment on Off Day",
+                                text = if (isPersian) "بررسی زمان نوبت" else "Review appointment time",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = Color(0xFFD32F2F)
@@ -5846,8 +5850,11 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = if (isPersian) "آیا از ثبت نوبت در این روز تعطیل یا غیرکاری مطب اطمینان دارید؟"
-                                else "Are you sure you want to register an appointment on this off day?",
+                                text = if (hasConflict) {
+                                    if (isPersian) "برای ذخیره، ساعت دیگری انتخاب کنید." else "Choose a different time to save the appointment."
+                                } else {
+                                    if (isPersian) "ثبت نوبت در این تاریخ را تأیید می‌کنید؟" else "Confirm this appointment date?"
+                                },
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                             )
@@ -5856,6 +5863,10 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
                     confirmButton = {
                         Button(
                             onClick = {
+                                if (hasConflict) {
+                                    showHolidayConfirmQuestionDialog = null
+                                    return@Button
+                                }
                                 val pat = selectedPatient
                                 if (pat != null) {
                                     val derivedTxType = if (selectedTreatmentIds.isNotEmpty()) (if (isPersian) "طرح های انتخابی" else "Selected Treatments") else (if (isPersian) "جلسه درمانی" else "Therapy Session")
@@ -5867,6 +5878,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
                                     )
                                     if (conflictResult.hasConflict) {
                                         showHolidayConfirmQuestionDialog = conflictResult.messageFa to dateMills
+                                        return@Button
                                     } else {
                                     viewModel.addAppointment(
                                         Appointment(
@@ -5894,7 +5906,10 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
                         ) {
-                            Text(if (isPersian) "بله، ثبت نوبت در روز تعطیل" else "Yes, Book on Off Day", fontWeight = FontWeight.Bold)
+                            val label = if (hasConflict) {
+                                if (isPersian) "تغییر زمان" else "Change time"
+                            } else if (isPersian) "تأیید و ثبت" else "Confirm and save"
+                            Text(label, fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {

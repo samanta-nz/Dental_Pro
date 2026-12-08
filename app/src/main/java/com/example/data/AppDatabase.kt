@@ -109,6 +109,9 @@ interface PaymentDao {
 
 @Dao
 interface AppointmentDao {
+    @Query("SELECT * FROM appointments WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): Appointment?
+
     @Query("SELECT * FROM appointments WHERE syncId = :syncId LIMIT 1")
     suspend fun getBySyncId(syncId: String): Appointment?
     

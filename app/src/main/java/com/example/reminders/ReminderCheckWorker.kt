@@ -3,6 +3,8 @@ package com.example.reminders
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -37,8 +39,9 @@ class ReminderCheckWorker(context: Context, params: WorkerParameters) : Coroutin
 
             val appointments = repository.allAppointments.first()
             appointments
-                .filter { !it.isCompleted && !it.isArchived && it.date in now..in24h }
+                .filter { it.canScheduleReminder() && it.date in now..in24h }
                 .forEach { appt ->
+                    AppointmentAlarmReceiver.reschedule(applicationContext, appt)
                     val timeText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(appt.date))
                     showAppointmentReminder(applicationContext, notificationId = "appt_${appt.id}".hashCode(), patientName = appt.patientName, timeText = timeText)
                 }
@@ -115,6 +118,12 @@ class ReminderCheckWorker(context: Context, params: WorkerParameters) : Coroutin
     }
 
     companion object {
+        fun refreshAfterBoot(context: Context) {
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "$WORK_NAME.boot", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<ReminderCheckWorker>().build()
+            )
+        }
+
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<ReminderCheckWorker>(6, TimeUnit.HOURS).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(

@@ -190,7 +190,51 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         val incomingSmsFlow = MutableSharedFlow<String>(extraBufferCapacity = 1)
     }
     
+    // Clinic Logo & Dashboard Occasions
+    /**
+     * Uploads a freshly picked local logo file immediately and stores the resulting fileId on
+     * ClinicSettings.logoFileId — the logo's only source of truth (read via settings.logoFileId
+     * + SmartImage, not a local path). SyncEngine.pushPending() still contains its existing
+     * opportunistic upload fallback for a pre-update logoFileId that is still a raw local path;
+     * that fallback is left as-is and simply becomes unnecessary going forward.
+     */
+    fun updateClinicLogo(localFilePath: String) {
+        if (!authorizeDomain("settings", "UPDATE_CLINIC_SETTINGS", doctorOnly = true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            isMediaUploading.value = true
+            try {
+                // رفع باگ ۱-۵/۲-۲-۱: هر بار از تازه‌ترین نسخه‌ی دیتابیس بخوان — نه از کشِ
+                // settings.value که ممکن است چند لحظه عقب‌تر باشد و تغییرات موازی را بپوشاند.
+                val current = repository.getSettingsOnce() ?: settings.value
+                repository.insertSettings(current.copy(logoFileId = localFilePath))
+                val uploadedFileId = uploadLocalFileOrNull(localFilePath, com.example.util.StorageCategory.CLINIC)
+                if (uploadedFileId != null) {
+                    val fresh = repository.getSettingsOnce() ?: current
+                    repository.insertSettings(fresh.copy(logoFileId = uploadedFileId))
+                    com.example.ui.screens.deleteLocalStagingFileQuietly(localFilePath)
+                }
+                // چه آپلود موفق باشد چه نه، عملیات سینک در صف است؛ در صورت آفلاین‌بودن،
+                // pushPending بعدی فایل را آپلود و مسیر محلی را با شناسه‌ی سروری جایگزین می‌کند.
+                try {
+                    syncEngine.pushPending()
+                } catch (e: Exception) {
+                    // Background sync will retry later
+                }
+            } finally {
+                isMediaUploading.value = false
+            }
+        }
+    }
+
+    val showOccasions = MutableStateFlow(prefs.getBoolean("show_occasions", true))
+    fun setShowOccasions(enabled: Boolean) {
+        showOccasions.value = enabled
+        prefs.edit().putBoolean("show_occasions", enabled).apply()
+    }
+
     val selectedLanguage = MutableStateFlow(prefs.getString("app_language", "fa").takeIf { it == "fa" || it == "en" } ?: "fa")
+
+    val isPersian = MutableStateFlow(selectedLanguage.value == "fa")
 
     fun setLanguage(langCode: String) {
         val clean = langCode.lowercase().trim()
@@ -1812,8 +1856,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     // Toggle Language
     fun toggleLanguage() {
-        isPersian.value = !isPersian.value
-        prefs.edit().putBoolean("is_persian", isPersian.value).apply()
+        setLanguage(if (isPersian.value) "en" else "fa")
     }
 
 
@@ -2415,9 +2458,9 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
             val patientSyncId = patients.value.find { it.id == appointment.patientId }?.syncId ?: ""
             val updatedAppt = appointment.copy(patientSyncId = patientSyncId)
             val id = repository.insertAppointment(updatedAppt)
-            if (context != null && updatedAppt.status != "CANCELED") {
-                com.example.reminders.AppointmentAlarmReceiver.scheduleExactReminder(context, id, updatedAppt.patientName, updatedAppt.date)
-            }
+            com.example.reminders.AppointmentAlarmReceiver.reschedule(
+                context?.applicationContext ?: appContext, updatedAppt.copy(id = id)
+            )
         }
     }
 
@@ -2426,6 +2469,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("appointments", "UPDATE_APPOINTMENT")) return
         viewModelScope.launch {
             repository.updateAppointment(appointment)
+            com.example.reminders.AppointmentAlarmReceiver.reschedule(appContext, appointment)
         }
     }
 
@@ -2439,6 +2483,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("appointments", "DELETE_APPOINTMENT", isDelete = true)) return
         viewModelScope.launch {
             repository.deleteAppointment(appointment)
+            com.example.reminders.AppointmentAlarmReceiver.cancelReminder(appContext, appointment.id)
             val txIds = appointment.plannedTreatmentIds.split(",").mapNotNull { it.trim().toLongOrNull() }
             txIds.forEach { id ->
                 val tx = allTreatments.value.find { it.id == id } ?: return@forEach
@@ -2479,6 +2524,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("appointments", "UNDO_DELETE_APPOINTMENT")) return
         viewModelScope.launch {
             repository.insertAppointment(appointment)
+            com.example.reminders.AppointmentAlarmReceiver.reschedule(appContext, appointment)
         }
     }
 
@@ -3223,6 +3269,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("appointments", "ARCHIVE_APPOINTMENT")) return
         viewModelScope.launch {
             repository.updateAppointment(appointment.copy(isCompleted = true, isArchived = true))
+            com.example.reminders.AppointmentAlarmReceiver.cancelReminder(appContext, appointment.id)
             val txIds = appointment.plannedTreatmentIds.split(",").mapNotNull { it.trim().toLongOrNull() }
             txIds.forEach { id ->
                 val tx = allTreatments.value.find { it.id == id }
@@ -5758,10 +5805,23 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun insertStaffMember(staff: com.example.data.StaffMember) {
+    fun insertStaffMember(staff: com.example.data.StaffMember, photoPath: String? = null) {
         if (!authorizeDomain("settings", "ADD_STAFF_MEMBER", doctorOnly = true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            repository.insertStaffMember(staff)
+            val pendingPhoto = photoPath?.takeIf { java.io.File(it).isFile && java.io.File(it).length() > 0L }
+            val id = repository.insertStaffMember(staff.copy(photoFileId = pendingPhoto ?: staff.photoFileId))
+            if (pendingPhoto != null) {
+                val uploadedId = uploadLocalFileOrNull(pendingPhoto, com.example.util.StorageCategory.CLINIC)
+                if (uploadedId != null) {
+                    repository.inTransaction {
+                        val latest = database.staffMemberDao().getAllList().find { it.id == id }
+                        if (latest?.photoFileId == pendingPhoto && !latest.isDeleted) {
+                            repository.updateStaffMember(latest.copy(photoFileId = uploadedId))
+                            com.example.ui.screens.deleteLocalStagingFileQuietly(pendingPhoto)
+                        }
+                    }
+                }
+            }
         }
     }
 

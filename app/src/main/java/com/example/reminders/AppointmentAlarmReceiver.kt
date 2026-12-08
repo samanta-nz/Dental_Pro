@@ -7,24 +7,43 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import com.example.data.AppDatabase
+import com.example.data.Appointment
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class AppointmentAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val appointmentId = intent.getLongExtra("appointment_id", -1L)
-        val patientName = intent.getStringExtra("patient_name") ?: "بیمار"
-        val timeText = intent.getStringExtra("time_text") ?: "نزدیک است"
-
-        if (appointmentId != -1L) {
-            showAppointmentReminder(
-                context = context,
-                notificationId = (10000 + appointmentId % 50000).toInt(),
-                patientName = patientName,
-                timeText = timeText
-            )
+        val id = intent.getLongExtra("appointment_id", -1L)
+        if (id <= 0L) return
+        val result = goAsync()
+        val app = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val appointment = AppDatabase.getDatabase(app).appointmentDao().getById(id) ?: return@launch
+                if (!appointment.canScheduleReminder() || appointment.date <= System.currentTimeMillis()) return@launch
+                val expectedDate = intent.getLongExtra("appointment_time", appointment.date)
+                if (expectedDate != appointment.date) return@launch
+                val formatted = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(appointment.date))
+                showAppointmentReminder(app, "appt_$id".hashCode(), appointment.patientName, formatted)
+            } catch (e: Exception) {
+                Log.e("AppointmentAlarm", "Could not display appointment reminder", e)
+            } finally {
+                result.finish()
+            }
         }
     }
 
     companion object {
+        fun reschedule(context: Context, appointment: Appointment) {
+            cancelReminder(context, appointment.id)
+            if (appointment.canScheduleReminder()) {
+                scheduleExactReminder(context, appointment.id, appointment.patientName, appointment.date)
+            }
+        }
+
         fun scheduleExactReminder(
             context: Context,
             appointmentId: Long,
@@ -38,6 +57,7 @@ class AppointmentAlarmReceiver : BroadcastReceiver() {
 
             val intent = Intent(context, AppointmentAlarmReceiver::class.java).apply {
                 putExtra("appointment_id", appointmentId)
+                putExtra("appointment_time", appointmentTimeMillis)
                 putExtra("patient_name", patientName)
                 putExtra("time_text", "$leadMinutes دقیقه دیگر")
             }
@@ -51,21 +71,13 @@ class AppointmentAlarmReceiver : BroadcastReceiver() {
             )
 
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerTime,
-                        pendingIntent
-                    )
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()) {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
                 } else {
-                    alarmManager.setExact(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerTime,
-                        pendingIntent
-                    )
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
                 }
-            } catch (e: SecurityException) {
-                Log.e("AlarmScheduler", "Exact alarm permission not granted", e)
+            } catch (_: SecurityException) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
             }
         }
 
@@ -86,3 +98,6 @@ class AppointmentAlarmReceiver : BroadcastReceiver() {
         }
     }
 }
+
+internal fun Appointment.canScheduleReminder(): Boolean =
+    !isCompleted && !isArchived && !isDeleted && status != "CANCELED"
