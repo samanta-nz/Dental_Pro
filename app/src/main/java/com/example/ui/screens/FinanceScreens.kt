@@ -73,6 +73,32 @@ private fun ExpensesHubScreen(
 
     val activeExpenses = expenses.filter { !it.isDeleted }
     val activePayments = expensePayments.filter { !it.isDeleted }
+    val unassigned = activeExpenses.filter { expense -> parties.none { !it.isDeleted && expense.belongsToParty(it) } }
+    var expenseToAssign by remember { mutableStateOf<ClinicExpense?>(null) }
+    var assigning by remember { mutableStateOf(false) }
+    if (expenseToAssign != null) {
+        val expense = expenseToAssign!!
+        AlertDialog(
+            onDismissRequest = { if (!assigning) expenseToAssign = null },
+            title = { Text(t("تعیین طرف‌حساب فاکتور", "Assign an invoice account")) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text(expense.description.ifBlank { expense.category })
+                    parties.filterNot(PartyAccount::isDeleted).sortedBy { it.displayLabel }.forEach { party ->
+                        TextButton(enabled = !assigning, onClick = {
+                            assigning = true
+                            viewModel.assignExpenseParty(expense, party) {
+                                assigning = false
+                                if (it) expenseToAssign = null
+                            }
+                        }) { Text(party.displayLabel) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { expenseToAssign = null }, enabled = !assigning) { Text(t("بستن", "Close")) } }
+        )
+    }
+
 
     Column(
         modifier = Modifier
@@ -94,6 +120,16 @@ private fun ExpensesHubScreen(
             fontSize = 11.sp,
             color = Color.Gray
         )
+
+        if (unassigned.isNotEmpty()) {
+            Text(t("فاکتورهای بدون طرف‌حساب", "Invoices awaiting an account"), fontWeight = FontWeight.Bold)
+            unassigned.forEach { invoice ->
+                val title = invoice.description.ifBlank { invoice.category }
+                if (viewModel.canPerform("expenses", StaffAction.EDIT)) TextButton(onClick = { expenseToAssign = invoice }) {
+                    Text(title + " • " + formatAmount(invoice.amount) + " " + currency)
+                } else Text(title + " • " + formatAmount(invoice.amount) + " " + currency)
+            }
+        }
 
         // چهار کارتِ اصلیِ بخش‌ها — دو ردیفِ دوتایی
         PartySection.primary.chunked(2).forEach { rowSections ->

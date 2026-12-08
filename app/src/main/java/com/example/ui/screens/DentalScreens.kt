@@ -861,13 +861,13 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            QuickActionButton(
+                            if (viewModel.canPerform("patients", StaffAction.CREATE)) QuickActionButton(
                                 label = viewModel.label("quick_patient"),
                                 icon = Icons.Default.PersonAdd,
                                 onClick = { showQuickPatientDialog = true },
                                 modifier = Modifier.weight(1f)
                             )
-                            QuickActionButton(
+                            if (access.canAccessAppointments) QuickActionButton(
                                 label = viewModel.label("quick_appointment"),
                                 icon = Icons.Default.AddAlarm,
                                 onClick = { viewModel.navigateTo("appointments") },
@@ -883,19 +883,19 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            QuickActionButton(
+                            if (access.canAccessBankAccounts && access.canAccessFinancial) QuickActionButton(
                                 label = if (isPersian) "پیامک‌ها" else "Bank SMS",
                                 icon = Icons.Default.Sms,
                                 onClick = { showBankSmsManagerDialog = true },
                                 modifier = Modifier.weight(1f)
                             )
-                            QuickActionButton(
+                            if (access.canAccessCheques) QuickActionButton(
                                 label = if (isPersian) "مدیریت چک‌ها" else "Cheques",
                                 icon = Icons.Default.ConfirmationNumber,
                                 onClick = { viewModel.navigateTo("cheques") },
                                 modifier = Modifier.weight(1f)
                             )
-                            QuickActionButton(
+                            if (access.canAccessLabs) QuickActionButton(
                                 label = if (isPersian) "ثبت سفارش پروتز" else "Lab Order",
                                 icon = Icons.Default.Science,
                                 onClick = { viewModel.navigateTo("labs") },
@@ -5403,7 +5403,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
                 cal.set(java.util.Calendar.MILLISECOND, 0)
                 val todayStart = cal.timeInMillis
                 val todayEnd = todayStart + 24 * 60 * 60 * 1000L - 1
-                appt.date in todayStart..todayEnd && appt.status != "CANCELED"
+                appt.date in todayStart..todayEnd && !appt.isArchived && appt.status != "CANCELED"
             }
             "UPCOMING" -> appt.date > now && !appt.isArchived && appt.status != "CANCELED"
             "CANCELED" -> appt.status == "CANCELED"
@@ -6756,7 +6756,7 @@ fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String
         val allTemplatesList by viewModel.templates.collectAsStateWithLifecycle()
         val settings by viewModel.settings.collectAsStateWithLifecycle()
 
-        val plannedIds = remember(appt.plannedTreatmentIds) { appt.plannedTreatmentIds.split(",").mapNotNull { it.toLongOrNull() }.toSet() }
+        val plannedIds = appt.linkedTreatments(allTreatments).map { it.id }.toSet()
         val sessionTreatments = remember(patientTreatments, plannedIds) { patientTreatments.filter { plannedIds.contains(it.id) } }
         val combinedSessionSummary = remember(sessionTreatments) {
             if (sessionTreatments.isEmpty()) {

@@ -451,7 +451,8 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
         require(payment.amount >= 0L) { "Expense payment must not be negative" }
         if (payment.id == 0L) {
             database.expensePaymentDao().getBySyncId(payment.syncId)?.let { existing ->
-                require(existing.amount == payment.amount && existing.clinicExpenseId == payment.clinicExpenseId) { "DUPLICATE_REFERENCE" }
+                require(existing.amount == payment.amount && existing.clinicExpenseId == payment.clinicExpenseId &&
+                    (payment.partyAccountId == null || existing.partyAccountId == payment.partyAccountId)) { "DUPLICATE_REFERENCE" }
                 return@withTransaction existing.id
             }
         }

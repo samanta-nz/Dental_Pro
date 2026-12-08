@@ -230,7 +230,7 @@ class SyncEngine(
                             if (!record.documentFileId.isNullOrBlank() && record.documentFileId.startsWith("/")) {
                                 val file = java.io.File(record.documentFileId)
                                 if (file.exists()) {
-                                    val uploadedId = uploadFile(file, Supabase.BUCKET_CLINIC_ASSETS, com.example.util.StorageCategory.MISC)
+                                    val uploadedId = uploadFile(file, Supabase.BUCKET_CLINIC_ASSETS, com.example.util.StorageCategory.VENDOR_INVOICES)
                                     if (uploadedId != null) {
                                         toUpload = toUpload.copy(documentFileId = uploadedId)
                                         persistUploadedMedia(op.collectionTable, record, toUpload)
@@ -248,7 +248,7 @@ class SyncEngine(
                             if (!record.invoicePhotoFileId.isNullOrBlank() && record.invoicePhotoFileId.startsWith("/")) {
                                 val file = java.io.File(record.invoicePhotoFileId)
                                 if (file.exists()) {
-                                    val uploadedId = uploadFile(file, Supabase.BUCKET_CLINIC_ASSETS, com.example.util.StorageCategory.MISC)
+                                    val uploadedId = uploadFile(file, Supabase.BUCKET_CLINIC_ASSETS, com.example.util.StorageCategory.EXPENSE_INVOICES)
                                     if (uploadedId != null) {
                                         toUpload = toUpload.copy(invoicePhotoFileId = uploadedId)
                                         persistUploadedMedia(op.collectionTable, record, toUpload)
@@ -866,7 +866,10 @@ class SyncEngine(
                 val obj = raw.copy(
                     patientId = resolvePatientId(raw.patientId, raw.patientSyncId),
                     plannedTreatmentIds = "",
-                    plannedTreatmentSyncIds = raw.plannedTreatmentSyncIds.ifBlank { local?.plannedTreatmentSyncIds.orEmpty() }
+                    plannedTreatmentSyncIds = raw.plannedTreatmentSyncIds.ifBlank {
+                        raw.plannedTreatmentIds.split(",").filter { it.length == 36 && it.contains('-') }.joinToString(",")
+                            .ifBlank { local?.plannedTreatmentSyncIds.orEmpty() }
+                    }
                 )
                 if (local == null) database.appointmentDao().insertAppointment(obj)
                 else if (remoteUpdatedAt >= local.updatedAt || local.updatedAt == 0L || remoteUpdatedAt == 0L) database.appointmentDao().insertAppointment(obj.copy(id = local.id))
@@ -1724,6 +1727,8 @@ class SyncEngine(
                 val clinic = collectionId in setOf("clinic_settings", "staff_members", "vendor_invoices", "vendors", "clinic_expenses")
                 val category = when {
                     field.contains("cheque", true) -> com.example.util.StorageCategory.CHEQUES
+                    collectionId == "clinic_expenses" -> com.example.util.StorageCategory.EXPENSE_INVOICES
+                    collectionId == "vendors" || collectionId == "vendor_invoices" -> com.example.util.StorageCategory.VENDOR_INVOICES
                     clinic -> com.example.util.StorageCategory.CLINIC
                     else -> com.example.util.StorageCategory.PATIENTS
                 }

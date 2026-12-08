@@ -38,6 +38,10 @@ enum class StorageCategory(val folder: String) {
     /** پروفایل پرسنل و پزشک، آواتار و لوگوی مطب. */
     CLINIC("clinic"),
 
+    VENDOR_INVOICES("vendor-invoices"),
+
+    EXPENSE_INVOICES("expense-invoices"),
+
     /** هر چیزی که در سه دستهٔ بالا نمی‌گنجد (فاکتور تأمین‌کننده و …). */
     MISC("misc");
 

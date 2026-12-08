@@ -614,6 +614,7 @@ object Supabase {
         payload["ownerId"] = ownerId
         payload["syncId"] = recordSyncId
         if (table != TABLE_USERS && clinicWorkspace().legacySchema) {
+            if (table == "appointments") payload["plannedTreatmentIds"] = payload["plannedTreatmentSyncIds"] as? String ?: ""
             v703Fields[table].orEmpty().forEach(payload::remove)
         }
         // Account links are changed only by the invitation RPCs. Devices never push cached identities.

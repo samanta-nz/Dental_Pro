@@ -1,5 +1,6 @@
 package com.example.ui.navigation
 
+import com.example.feature.auth.allowsModule
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -226,7 +227,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/vendors" },
             )
         ) {
-            if (viewModel.hasModuleAccess("vendors")) {
+            if (access.allowsModule("vendors")) {
                 VendorsScreen(viewModel)
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -239,7 +240,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/labs" },
             )
         ) {
-            if (viewModel.hasModuleAccess("labs")) {
+            if (access.allowsModule("labs")) {
                 LabsScreen(viewModel)
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -252,7 +253,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/maintenance" },
             )
         ) {
-            if (viewModel.hasModuleAccess("maintenance")) {
+            if (access.allowsModule("maintenance")) {
                 MaintenanceScreen(viewModel)
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -265,7 +266,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/expenses" },
             )
         ) {
-            if (viewModel.hasModuleAccess("expenses")) {
+            if (access.allowsModule("expenses")) {
                 ExpensesScreen(viewModel)
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -278,7 +279,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/personal" },
             )
         ) {
-            if (viewModel.hasModuleAccess("personal")) {
+            if (access.allowsModule("personal")) {
                 PersonalScreen(viewModel)
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -292,7 +293,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/drug_templates" },
             )
         ) {
-            if (viewModel.hasModuleAccess("templates")) {
+            if (access.allowsModule("templates")) {
                 androidx.activity.compose.BackHandler { navController.backToMore() }
                 com.example.ui.screens.DrugTemplatesEditorScreen(viewModel = viewModel)
             } else {
@@ -321,7 +322,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/bank" },
             )
         ) {
-            if (viewModel.hasModuleAccess("bank")) {
+            if (access.allowsModule("bank")) {
                 BankAccountsManagerScreen(viewModel, isPersian) {
                     navController.backToMore()
                 }
@@ -336,7 +337,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/cheques" },
             )
         ) {
-            if (viewModel.hasModuleAccess("cheques")) {
+            if (access.allowsModule("cheques")) {
                 ChequesManagerScreen(viewModel, isPersian) {
                     navController.backToMore()
                 }
@@ -351,7 +352,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/reports" },
             )
         ) {
-            if (viewModel.hasModuleAccess("reports")) {
+            if (access.allowsModule("reports")) {
                 ReportsCenterScreen(viewModel, isPersian) {
                     navController.backToMore()
                 }

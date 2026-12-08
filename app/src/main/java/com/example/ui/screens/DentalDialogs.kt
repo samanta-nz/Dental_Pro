@@ -1171,10 +1171,10 @@ fun AppointmentSessionDialog(
     val isPersian = viewModel.isPersian.collectAsStateWithLifecycle().value
     val allTreatments by viewModel.allTreatments.collectAsStateWithLifecycle()
 
-    val plannedIds = remember(appointment.plannedTreatmentIds) {
-        appointment.plannedTreatmentIds.split(",").mapNotNull { it.trim().toLongOrNull() }
-    }
-    val plannedTreatments = allTreatments.filter { !it.isDeleted && it.id in plannedIds }
+    val plannedTreatments = appointment.linkedTreatments(allTreatments)
+    val possibleTreatments = allTreatments.filter { !it.isDeleted && it.patientId == appointment.patientId }
+    var relink by remember(appointment.syncId) { mutableStateOf(false) }
+    var selectedIds by remember(appointment.syncId) { mutableStateOf(plannedTreatments.map(Treatment::syncId).toSet()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1190,6 +1190,27 @@ fun AppointmentSessionDialog(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (possibleTreatments.isNotEmpty() &&
+                    viewModel.canPerform("appointments", com.example.feature.auth.StaffAction.EDIT) &&
+                    viewModel.hasModuleAccess("treatments")) {
+                    TextButton(onClick = { relink = !relink }) {
+                        Text(if (isPersian) "پیوند درمان‌های این نوبت" else "Link treatments to this appointment")
+                    }
+                    if (relink) {
+                        possibleTreatments.forEach { treatment ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(treatment.syncId in selectedIds, onCheckedChange = { checked ->
+                                    selectedIds = if (checked) selectedIds + treatment.syncId else selectedIds - treatment.syncId
+                                })
+                                Text(treatment.title)
+                            }
+                        }
+                        Button(onClick = {
+                            viewModel.updateAppointment(appointment.copy(plannedTreatmentIds = "",
+                                plannedTreatmentSyncIds = selectedIds.joinToString(","))) { onDismiss() }
+                        }) { Text(if (isPersian) "ذخیرهٔ پیوندها" else "Save links") }
+                    }
+                }
                 // وضعیت کلی نوبت
                 Text(
                     text = if (isPersian) "وضعیت نوبت:" else "Appointment status:",

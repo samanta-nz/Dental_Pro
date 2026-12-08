@@ -3,6 +3,7 @@ package com.example
 import com.example.data.Appointment
 import com.example.data.BankAccount
 import com.example.data.ClinicExpense
+import com.example.data.EquipmentMaintenance
 import com.example.data.ExpensePayment
 import com.example.data.Payment
 import com.example.data.Treatment
@@ -10,9 +11,11 @@ import com.example.data.Vendor
 import com.example.data.isCashFund
 import com.example.data.isEffectivelyPaid
 import com.example.data.netCost
+import com.example.data.outstandingExpenseAmounts
 import com.example.data.postedTotal
 import com.example.data.postedTotalFor
 import com.example.data.splitAmountAcrossUnits
+import com.example.data.unbilledMaintenance
 import com.example.data.unmatchedLabLedgers
 import com.example.data.vendorLedger
 import com.example.security.SecurityUtils
@@ -204,6 +207,30 @@ class ClinicalDomainLogicTest {
         assertEquals(1, unmatched.size)
         assertEquals("لاب دیگر", unmatched[0].first)
         assertEquals(400_000L, unmatched[0].second.remaining)
+    }
+
+    @Test
+    fun expenseCreditAppliesOnceAndSkipsPendingCheques() {
+        val laterBill = ClinicExpense(id = 1, category = "Utility", partyAccountId = 7, amount = 100L, date = 1, dueDate = 20)
+        val earlierBill = laterBill.copy(id = 2, dueDate = 10)
+        val otherParty = laterBill.copy(id = 3, partyAccountId = 8)
+        val prepayment = ExpensePayment(clinicExpenseId = 0, partyAccountId = 7, amount = 120L)
+        val pendingCheque = prepayment.copy(amount = 50L, method = "CHEQUE", chequeStatus = "PENDING")
+        val receipts = listOf(prepayment, pendingCheque)
+
+        assertEquals(
+            mapOf(1L to 80L, 2L to 0L, 3L to 100L),
+            outstandingExpenseAmounts(listOf(laterBill, earlierBill, otherParty), receipts)
+        )
+    }
+
+    @Test
+    fun maintenanceLinkedByCloudIdIsCountedOnlyThroughItsInvoice() {
+        val linked = EquipmentMaintenance(id = 1, syncId = "repair-a", equipmentName = "Chair", description = "Service", cost = 200L)
+        val standalone = linked.copy(id = 2, syncId = "repair-b")
+        val importedInvoice = ClinicExpense(category = "Repair", amount = 200L, maintenanceSyncId = linked.syncId)
+
+        assertEquals(listOf(standalone), unbilledMaintenance(listOf(importedInvoice), listOf(linked, standalone)))
     }
 
     @Test

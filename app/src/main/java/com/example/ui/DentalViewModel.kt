@@ -3264,7 +3264,10 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("cheques", "TRANSFER_CHEQUE_EXPENSE")) return
         if (!canTransferCheque(payment)) return
         viewModelScope.launch {
+            try {
             repository.inTransaction {
+                val fresh = database.paymentDao().getBySyncId(payment.syncId)
+                require(fresh != null && canTransferCheque(fresh) && fresh.updatedAt == payment.updatedAt) { "ALREADY_TRANSFERRED" }
                 val desc = "انتقال چک شماره ${payment.chequeNumber ?: ""} (بانک ${payment.chequeBank ?: ""}) به $recipientName"
                 // هزینه‌ای که خودِ انتقال می‌سازد باید قابل برگشت باشد؛ هزینه‌ای که
                 // کاربر از قبل انتخاب کرده هرگز حذف نمی‌شود.
@@ -3306,6 +3309,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
+            } catch (e: Exception) { showFinancialFailure(e) }
         }
     }
 
@@ -3313,7 +3317,10 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("cheques", "TRANSFER_CHEQUE_PERSONAL")) return
         if (!canTransferCheque(payment)) return
         viewModelScope.launch {
+            try {
             repository.inTransaction {
+                val fresh = database.paymentDao().getBySyncId(payment.syncId)
+                require(fresh != null && canTransferCheque(fresh) && fresh.updatedAt == payment.updatedAt) { "ALREADY_TRANSFERRED" }
                 val desc = "انتقال چک شماره ${payment.chequeNumber ?: ""} (بانک ${payment.chequeBank ?: ""}) بابت $recipientName"
                 val txId = insertTransaction(
                     PersonalTransaction(
@@ -3338,6 +3345,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
+            } catch (e: Exception) { showFinancialFailure(e) }
         }
     }
 
@@ -3353,7 +3361,10 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!authorizeDomain("cheques", "TRANSFER_CHEQUE_PERSONAL")) return
         if (!canTransferCheque(payment)) return
         viewModelScope.launch {
+            try {
             repository.inTransaction {
+                val fresh = database.paymentDao().getBySyncId(payment.syncId)
+                require(fresh != null && canTransferCheque(fresh) && fresh.updatedAt == payment.updatedAt) { "ALREADY_TRANSFERRED" }
                 val desc = "انتقال چک شماره ${payment.chequeNumber ?: ""} (بانک ${payment.chequeBank ?: ""}) بابت $person"
                 val childId = insertChildrenExpense(
                     ChildrenExpense(childName = person, title = desc, amount = payment.amount)
@@ -3381,6 +3392,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
+            } catch (e: Exception) { showFinancialFailure(e) }
         }
     }
 
@@ -3667,6 +3679,26 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun assignExpenseParty(expense: ClinicExpense, party: PartyAccount, onResult: (Boolean) -> Unit) {
+        if (!authorizeDomain("expenses", "UPDATE_EXPENSE")) { onResult(false); return }
+        viewModelScope.launch {
+            val result = try {
+                repository.inTransaction {
+                    val current = database.clinicExpenseDao().getBySyncId(expense.syncId)
+                    val target = database.partyAccountDao().getBySyncId(party.syncId)
+                    require(current != null && !current.isDeleted && target != null && !target.isDeleted)
+                    updateExpense(current.copy(partyAccountId = target.id, expenseGroup = target.section,
+                        subAccountName = target.name, updatedAt = System.currentTimeMillis()))
+                    for (receipt in database.expensePaymentDao().getPaymentsForExpenseOnce(current.id)) {
+                        insertExpensePayment(receipt.copy(partyAccountId = target.id, updatedAt = System.currentTimeMillis()))
+                    }
+                }
+                true
+            } catch (e: Exception) { showFinancialFailure(e); false }
+            onResult(result)
+        }
+    }
+
     fun deleteUnpaidExpense(expense: ClinicExpense, onResult: (Boolean) -> Unit = {}) {
         if (!authorizeDomain("expenses", "DELETE_EXPENSE", isDelete = true)) { onResult(false); return }
         viewModelScope.launch {
@@ -3908,6 +3940,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                         chequeDueDate = payment.chequeDueDate,
                         chequeBank = payment.chequeBank,
                         chequeStatus = "TRANSFERRED",
+                        syncId = "cheque-transfer:" + payment.syncId,
                         date = System.currentTimeMillis(),
                         note = desc
                     )

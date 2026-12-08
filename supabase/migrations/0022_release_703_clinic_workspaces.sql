@@ -98,7 +98,9 @@ declare
   existing boolean;
 begin
   if dental_private.staff_permission(clinic,bit,2) then return true; end if;
-  if not dental_private.staff_permission(clinic,bit,3) then return false; end if;
+  if not (dental_private.staff_permission(clinic,bit,3) or dental_private.staff_permission(clinic,bit,4)) then
+    return false;
+  end if;
   execute format('select exists(select 1 from public.%I where owner_id=$1 and sync_id=$2)',tbl)
     into existing using clinic,key;
   return existing;
@@ -109,14 +111,23 @@ grant execute on function dental_private.staff_may_upsert(text,text,text) to aut
 
 create or replace function dental_private.check_staff_cancellation()
 returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  old_row jsonb := to_jsonb(old);
+  new_row jsonb := to_jsonb(new);
+  bit integer := dental_private.table_module(tg_table_name);
+  cancel boolean := ((new_row->>'is_deleted')::boolean is true and
+    (old_row->>'is_deleted')::boolean is distinct from true) or
+    (tg_table_name = 'appointments' and new_row->>'status' = 'CANCELED' and
+      old_row->>'status' is distinct from 'CANCELED');
 begin
-  if auth.uid() is not null and auth.uid()::text <> old.owner_id and
-     ((to_jsonb(new)->>'is_deleted')::boolean is true and
-      (to_jsonb(old)->>'is_deleted')::boolean is distinct from true
-      or tg_table_name = 'appointments' and to_jsonb(new)->>'status' = 'CANCELED'
-         and to_jsonb(old)->>'status' is distinct from 'CANCELED') and
-     not dental_private.staff_permission(old.owner_id,dental_private.table_module(tg_table_name),4) then
+  if auth.uid() is null or auth.uid()::text = old.owner_id then return new; end if;
+  if cancel and not dental_private.staff_permission(old.owner_id,bit,4) then
     raise exception 'Cancellation requires delete permission' using errcode = '42501';
+  end if;
+  if not dental_private.staff_permission(old.owner_id,bit,3) and
+    (not cancel or (old_row - array['is_deleted','is_archived','status','updated_at'])
+      is distinct from (new_row - array['is_deleted','is_archived','status','updated_at'])) then
+    raise exception 'Editing requires edit permission' using errcode = '42501';
   end if;
   return new;
 end
@@ -139,7 +150,7 @@ begin
     execute format('drop policy if exists dp_staff_delete on public.%I',t);
     execute format('create policy dp_staff_read on public.%I for select to authenticated using (dental_private.staff_permission(owner_id,%s,1))',t,bit);
     execute format('create policy dp_staff_insert on public.%I for insert to authenticated with check (dental_private.staff_may_upsert(owner_id,%L,sync_id))',t,t);
-    execute format('create policy dp_staff_update on public.%I for update to authenticated using (dental_private.staff_permission(owner_id,%s,3)) with check (dental_private.staff_permission(owner_id,%s,3))',t,bit,bit);
+    execute format('create policy dp_staff_update on public.%I for update to authenticated using (dental_private.staff_permission(owner_id,%s,3) or dental_private.staff_permission(owner_id,%s,4)) with check (dental_private.staff_permission(owner_id,%s,3) or dental_private.staff_permission(owner_id,%s,4))',t,bit,bit,bit,bit);
     execute format('create policy dp_staff_delete on public.%I for delete to authenticated using (dental_private.staff_permission(owner_id,%s,4))',t,bit);
     execute format('drop trigger if exists dp_staff_cancel on public.%I',t);
     execute format('create trigger dp_staff_cancel before update on public.%I for each row execute function dental_private.check_staff_cancellation()',t);
@@ -150,6 +161,21 @@ $$;
 drop policy if exists dp_read_own_staff on public.staff_members;
 create policy dp_read_own_staff on public.staff_members for select to authenticated
   using (account_user_id = (select auth.uid()::text) and not is_deleted);
+
+create or replace function dental_private.enforce_verified_staff_link()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if current_user = 'authenticated' and new.account_user_id <>
+    (case when tg_op = 'INSERT' then '' else old.account_user_id end) then
+    raise exception 'Use a verified invitation or revoke access' using errcode='42501';
+  end if;
+  return new;
+end
+$$;
+revoke all on function dental_private.enforce_verified_staff_link() from public, anon, authenticated;
+drop trigger if exists dp_verified_staff_link on public.staff_members;
+create trigger dp_verified_staff_link before insert or update on public.staff_members
+  for each row execute function dental_private.enforce_verified_staff_link();
 
 drop policy if exists dp_read_visible_tombstones on public.sync_tombstones;
 create policy dp_read_visible_tombstones on public.sync_tombstones for select to authenticated
@@ -283,6 +309,77 @@ revoke all on function dental_private.reserve_clinic_slot() from public,anon,aut
 drop trigger if exists dp_reserve_slot on public.appointments;
 create trigger dp_reserve_slot before insert or update on public.appointments
   for each row execute function dental_private.reserve_clinic_slot();
+
+-- Membership controls access to the clinic's media, even after the original uploader leaves.
+create or replace function dental_private.staff_media_access(bucket text, object_name text, action_index integer)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+declare
+  clinic text := split_part(object_name,'/',1);
+  category text := split_part(object_name,'/',2);
+begin
+  if split_part(object_name,'/',3) <> '' and split_part(object_name,'/',4) = '' then
+    if bucket = 'patient_media' and category = 'patients' then
+      return dental_private.staff_permission(clinic,0,action_index);
+    elsif bucket = 'patient_media' and category = 'cheques' then
+      return dental_private.staff_permission(clinic,3,action_index);
+    elsif bucket = 'clinic_assets' and category = 'vendor-invoices' then
+      return dental_private.staff_permission(clinic,3,action_index);
+    elsif bucket = 'clinic_assets' and category = 'expense-invoices' then
+      return dental_private.staff_permission(clinic,4,action_index);
+    end if;
+  end if;
+  if action_index <> 1 then return false; end if;
+  if bucket = 'patient_media' then
+    return (dental_private.staff_permission(clinic,0,1) and (
+        exists(select from public.patients where owner_id=clinic and not is_deleted
+          and (photo_file_id=object_name or signature_file_id=object_name))
+        or exists(select from public.patient_documents where owner_id=clinic and not is_deleted and file_id=object_name)))
+      or (dental_private.staff_permission(clinic,3,1) and
+        exists(select from public.payments where owner_id=clinic and not is_deleted and cheque_photo_file_id=object_name));
+  elsif bucket = 'clinic_assets' then
+    return (dental_private.staff_permission(clinic,4,1) and
+        exists(select from public.clinic_expenses where owner_id=clinic and not is_deleted and invoice_photo_file_id=object_name))
+      or (dental_private.staff_permission(clinic,3,1) and (
+        exists(select from public.vendor_invoices where owner_id=clinic and not is_deleted and document_file_id=object_name)
+        or exists(select from public.vendors where owner_id=clinic and not is_deleted and invoice_photo_file_id=object_name)));
+  end if;
+  return false;
+end
+$$;
+revoke all on function dental_private.staff_media_access(text,text,integer) from public, anon;
+grant execute on function dental_private.staff_media_access(text,text,integer) to authenticated;
+
+drop policy if exists dental_media_read on storage.objects;
+create policy dental_media_read on storage.objects for select to authenticated using (
+  bucket_id in ('patient_media','clinic_assets') and (
+    split_part(name,'/',1)=(select auth.uid()::text) or
+    strpos(name,'/')=0 and owner=(select auth.uid()) or
+    dental_private.staff_media_access(bucket_id,name,1)));
+
+drop policy if exists dental_media_insert on storage.objects;
+create policy dental_media_insert on storage.objects for insert to authenticated with check (
+  bucket_id in ('patient_media','clinic_assets') and (
+    split_part(name,'/',1)=(select auth.uid()::text) or
+    dental_private.staff_media_access(bucket_id,name,2) or
+    dental_private.staff_media_access(bucket_id,name,3)));
+
+drop policy if exists dental_media_update on storage.objects;
+create policy dental_media_update on storage.objects for update to authenticated using (
+  bucket_id in ('patient_media','clinic_assets') and (
+    split_part(name,'/',1)=(select auth.uid()::text) or
+    dental_private.staff_media_access(bucket_id,name,2) or
+    dental_private.staff_media_access(bucket_id,name,3)))
+with check (
+  bucket_id in ('patient_media','clinic_assets') and (
+    split_part(name,'/',1)=(select auth.uid()::text) or
+    dental_private.staff_media_access(bucket_id,name,2) or
+    dental_private.staff_media_access(bucket_id,name,3)));
+
+drop policy if exists dental_media_delete on storage.objects;
+create policy dental_media_delete on storage.objects for delete to authenticated using (
+  bucket_id in ('patient_media','clinic_assets') and (
+    split_part(name,'/',1)=(select auth.uid()::text) or
+    strpos(name,'/')=0 and owner=(select auth.uid())));
 
 notify pgrst, 'reload schema';
 commit;
