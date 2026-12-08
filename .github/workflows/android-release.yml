@@ -10,7 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       publish_supabase:
-        description: 'Also announce this release to the in-app updater'
+        description: 'Announce the already verified GitHub release to the in-app updater'
+        type: boolean
+        default: false
+      mandatory:
+        description: 'Require this update before users can continue in the app'
         type: boolean
         default: false
 
@@ -23,7 +27,7 @@ concurrency:
 
 jobs:
   release:
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+    if: (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && inputs.publish_supabase != true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -89,16 +93,64 @@ jobs:
           RELEASE_NOTES: ${{ steps.apk.outputs.notes }}
         run: |
           gh release create "$RELEASE_TAG" dist/*.apk dist/SHA256SUMS.txt dist/verification.json --target "$GITHUB_SHA" --title "DentalPro $RELEASE_NAME" --notes-file "$RELEASE_NOTES"
-      - name: Publish to in-app updater
-        if: inputs.publish_supabase == true
-        env:
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          RELEASE_NAME: ${{ steps.apk.outputs.version }}
-          RELEASE_CODE: ${{ steps.apk.outputs.code }}
-          RELEASE_NOTES: ${{ steps.apk.outputs.notes }}
-        run: python3 scripts/publish-release.py "dist/DentalPro-${RELEASE_NAME}-release.apk" --code "$RELEASE_CODE" --name "$RELEASE_NAME" --notes "$RELEASE_NOTES"
       - name: Remove signing material
         if: always()
         run: |
           rm -f keystore.properties
           rm -rf "$RUNNER_TEMP/dentalpro-signing"
+
+  publish-updater:
+    if: github.ref == 'refs/heads/main' && inputs.publish_supabase == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Verify the signed GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^VERSION_NAME=//p' gradle.properties)
+          code=$(sed -n 's/^VERSION_CODE=//p' gradle.properties)
+          gh release download "v$version" --pattern "DentalPro-$version-release.apk" --pattern verification.json --dir dist
+          cert=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "dist/DentalPro-$version-release.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          commit=$(git rev-list -n 1 "v$version")
+          python3 - "$version" "$code" "$cert" "$commit" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+
+          version, code, certificate, commit = sys.argv[1:]
+          root = Path('dist')
+          release = json.loads((root / 'verification.json').read_text())
+          apk = (root / f'DentalPro-{version}-release.apk').read_bytes()
+          expected = {
+              'package': 'com.dentalpro.clinic',
+              'version_name': version,
+              'version_code': int(code),
+              'apk_sha256': hashlib.sha256(apk).hexdigest(),
+              'apk_size_bytes': len(apk),
+              'signing_certificate_sha256': certificate,
+              'commit': commit,
+              'bank_sms_templates': 1077,
+          }
+          if certificate != 'a733266c0c7cf78db6ea99286e103385e52a76ebab3858fb91824a259988ce84':
+              raise SystemExit('APK cannot update the installed production signing identity.')
+          if any(release.get(key) != value for key, value in expected.items()):
+              raise SystemExit('Published APK does not match the verified release.')
+          PY
+      - name: Announce update in Supabase
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          MANDATORY: ${{ inputs.mandatory }}
+        run: |
+          version=$(sed -n 's/^VERSION_NAME=//p' gradle.properties)
+          code=$(sed -n 's/^VERSION_CODE=//p' gradle.properties)
+          args=()
+          if [ "$MANDATORY" = true ]; then args+=(--mandatory); fi
+          python3 scripts/publish-release.py "dist/DentalPro-$version-release.apk" --code "$code" --name "$version" --notes "docs/RELEASE_${version}_FA.md" "${args[@]}"

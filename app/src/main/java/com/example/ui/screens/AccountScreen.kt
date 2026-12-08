@@ -658,8 +658,17 @@ fun AccountScreen(
                                     isManualSyncing = true
                                     syncFeedbackMessage = null
                                     try {
-                                        viewModel.syncEngine.pushPending()
-                                        syncFeedbackMessage = t("صف ارسال با موفقیت پردازش شد", "Push queue synced successfully")
+                                        val result = viewModel.syncEngine.pushPendingForUser()
+                                        syncFeedbackMessage = when (result.status) {
+                                            com.example.sync.SyncEngine.PushFeedback.Status.GUEST ->
+                                                t("برای همگام‌سازی وارد حساب شوید", "Sign in to sync")
+                                            com.example.sync.SyncEngine.PushFeedback.Status.OFFLINE ->
+                                                t("آفلاین · ماندهٔ صف ${result.pending}", "Offline · ${result.pending} pending")
+                                            com.example.sync.SyncEngine.PushFeedback.Status.INCOMPLETE ->
+                                                t("ارسال کامل نشد · ماندهٔ صف ${result.pending}", "Sync incomplete · ${result.pending} pending")
+                                            com.example.sync.SyncEngine.PushFeedback.Status.SYNCED ->
+                                                t("صف ارسال همگام شد", "Push queue synced")
+                                        }
                                     } catch (e: Exception) {
                                         syncFeedbackMessage = t("خطا در ارسال: ${e.message}", "Push failed: ${e.message}")
                                     } finally {

@@ -46,9 +46,19 @@ def send(path, data, content_type, extra=None):
 send('/storage/v1/object/app_releases/' + urllib.parse.quote(object_name), payload,
      'application/vnd.android.package-archive', {'x-upsert': 'true'})
 public_url = a.url.rstrip('/') + '/storage/v1/object/public/app_releases/' + urllib.parse.quote(object_name)
+download_hash = hashlib.sha256()
+download_size = 0
+with urllib.request.urlopen(public_url, context=context, timeout=300) as response:
+    while chunk := response.read(1024 * 1024):
+        download_hash.update(chunk)
+        download_size += len(chunk)
+if download_size != len(payload) or download_hash.hexdigest() != sha:
+    raise SystemExit('The public download does not match the verified APK.')
 release = {'version_code': a.code, 'version_name': a.name, 'apk_url': public_url,
            'apk_sha256': sha, 'apk_size_bytes': len(payload), 'changelog': a.notes.read_text(),
            'is_active': True, 'is_mandatory': a.mandatory}
-send('/rest/v1/app_updates?on_conflict=version_code', json.dumps(release).encode(),
-     'application/json', {'Prefer': 'resolution=merge-duplicates,return=minimal'})
+saved = json.loads(send('/rest/v1/app_updates?on_conflict=version_code', json.dumps(release).encode(),
+                        'application/json', {'Prefer': 'resolution=merge-duplicates,return=representation'}))
+if len(saved) != 1 or any(saved[0].get(key) != value for key, value in release.items()):
+    raise SystemExit('Supabase did not return the expected active update record.')
 print(json.dumps({k: release[k] for k in ('version_code', 'version_name', 'apk_url', 'apk_sha256', 'apk_size_bytes')}, indent=2))

@@ -51,7 +51,7 @@ sealed class DentalRoute(val route: String) {
     object Maintenance : DentalRoute("maintenance")
     object Expenses : DentalRoute("expenses")
     object Personal : DentalRoute("personal")
-        object DrugTemplates : DentalRoute("drug_templates")
+    object DrugTemplates : DentalRoute("drug_templates")
     object Templates : DentalRoute("templates")
     object Bank : DentalRoute("bank")
     object Cheques : DentalRoute("cheques")
@@ -65,11 +65,9 @@ sealed class DentalRoute(val route: String) {
 
 private const val URI_SCHEME = "dental://app"
 
-private fun NavHostController.openMainTab(route: String) {
-    navigate(route) {
-        popUpTo(graph.findStartDestination().id) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
+private fun NavHostController.backToMore() {
+    if (!popBackStack(DentalRoute.More.route, inclusive = false)) {
+        navigateToTab(DentalRoute.More.route)
     }
 }
 
@@ -88,16 +86,16 @@ fun DentalNavGraph(
         val currentDestination = navController.currentBackStackEntry?.destination?.route
         if (currentDestination != currentTab) {
             when (currentTab) {
-                "dashboard" -> navController.openMainTab(DentalRoute.Dashboard.route)
-                "patients" -> navController.openMainTab(DentalRoute.Patients.route)
-                "appointments" -> navController.openMainTab(DentalRoute.Appointments.route)
-                "more" -> navController.openMainTab(DentalRoute.More.route)
+                "dashboard" -> navController.navigateToTab(DentalRoute.Dashboard.route)
+                "patients" -> navController.navigateToTab(DentalRoute.Patients.route)
+                "appointments" -> navController.navigateToTab(DentalRoute.Appointments.route)
+                "more" -> navController.navigateToTab(DentalRoute.More.route)
                 "vendors" -> navController.navigate(DentalRoute.Vendors.route) { launchSingleTop = true }
                 "labs" -> navController.navigate(DentalRoute.Labs.route) { launchSingleTop = true }
                 "maintenance" -> navController.navigate(DentalRoute.Maintenance.route) { launchSingleTop = true }
                 "expenses" -> navController.navigate(DentalRoute.Expenses.route) { launchSingleTop = true }
                 "personal" -> navController.navigate(DentalRoute.Personal.route) { launchSingleTop = true }
-                                "drug_templates" -> navController.navigate(DentalRoute.DrugTemplates.route) { launchSingleTop = true }
+                "drug_templates" -> navController.navigate(DentalRoute.DrugTemplates.route) { launchSingleTop = true }
                 "templates" -> navController.navigate(DentalRoute.Templates.route) { launchSingleTop = true }
                 "bank" -> navController.navigate(DentalRoute.Bank.route) { launchSingleTop = true }
                 "cheques" -> navController.navigate(DentalRoute.Cheques.route) { launchSingleTop = true }
@@ -135,7 +133,7 @@ fun DentalNavGraph(
                     }
                 }
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -149,7 +147,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("patients")) {
                 PatientsScreen(viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -167,7 +165,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("patients")) {
                 PatientsScreen(viewModel = viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -181,7 +179,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("appointments")) {
                 AppointmentsScreen(viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -205,7 +203,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("vendors")) {
                 VendorsScreen(viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -219,7 +217,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("labs")) {
                 LabsScreen(viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -233,7 +231,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("maintenance")) {
                 MaintenanceScreen(viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -247,7 +245,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("expenses")) {
                 ExpensesScreen(viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -261,7 +259,7 @@ fun DentalNavGraph(
             if (viewModel.hasModuleAccess("personal")) {
                 PersonalScreen(viewModel)
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -273,7 +271,12 @@ fun DentalNavGraph(
             )
         ) {
             viewModel.currentTab.value = "drug_templates"
-            com.example.ui.screens.DrugTemplatesEditorScreen(viewModel = viewModel)
+            if (viewModel.hasModuleAccess("templates")) {
+                androidx.activity.compose.BackHandler { navController.backToMore() }
+                com.example.ui.screens.DrugTemplatesEditorScreen(viewModel = viewModel)
+            } else {
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
+            }
         }
 
         composable(
@@ -285,11 +288,10 @@ fun DentalNavGraph(
             viewModel.currentTab.value = "templates"
             if (viewModel.hasModuleAccess("settings")) {
                 TemplatesManagerScreen(viewModel, isPersian) {
-                    navController.popBackStack()
-                    viewModel.currentTab.value = "more"
+                    navController.backToMore()
                 }
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -302,11 +304,10 @@ fun DentalNavGraph(
             viewModel.currentTab.value = "bank"
             if (viewModel.hasModuleAccess("bank")) {
                 BankAccountsManagerScreen(viewModel, isPersian) {
-                    navController.popBackStack()
-                    viewModel.currentTab.value = "more"
+                    navController.backToMore()
                 }
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -319,11 +320,10 @@ fun DentalNavGraph(
             viewModel.currentTab.value = "cheques"
             if (viewModel.hasModuleAccess("cheques")) {
                 ChequesManagerScreen(viewModel, isPersian) {
-                    navController.popBackStack()
-                    viewModel.currentTab.value = "more"
+                    navController.backToMore()
                 }
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -336,11 +336,10 @@ fun DentalNavGraph(
             viewModel.currentTab.value = "reports"
             if (viewModel.hasModuleAccess("reports")) {
                 ReportsCenterScreen(viewModel, isPersian) {
-                    navController.popBackStack()
-                    viewModel.currentTab.value = "more"
+                    navController.backToMore()
                 }
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -359,7 +358,7 @@ fun DentalNavGraph(
                     onBack = { navController.popBackStack() }
                 )
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -376,7 +375,7 @@ fun DentalNavGraph(
                     onBack = { navController.popBackStack() }
                 )
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 
@@ -388,11 +387,9 @@ fun DentalNavGraph(
         ) {
             viewModel.currentTab.value = "staff_management"
             if (viewModel.hasModuleAccess("settings")) {
-                StaffManagementScreen(viewModel, isPersian) {
-                    navController.popBackStack()
-                }
+                StaffManagementScreen(viewModel, isPersian) { navController.backToMore() }
             } else {
-                DashboardScreen(viewModel)
+                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
 

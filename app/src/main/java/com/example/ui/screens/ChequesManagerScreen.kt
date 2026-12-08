@@ -137,6 +137,8 @@ fun ChequesManagerScreen(
                     tint = ClearedGreen,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ChequeKpiTile(
                     label = t("انتقال‌یافته", "Transferred"),
                     amount = totalTransferred,

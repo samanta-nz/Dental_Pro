@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.data.cashBankDelta
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import com.example.util.PersianCalendarHelper
@@ -4246,8 +4247,14 @@ Row(
             }
 
             item {
+                var saving by remember { mutableStateOf(false) }
+                var saveFailed by remember { mutableStateOf(false) }
+                if (saveFailed) Text(if (isPersian) "ذخیره تنظیمات انجام نشد" else "Could not save settings", color = MaterialTheme.colorScheme.error)
                 Button(
+                    enabled = !saving,
                     onClick = {
+                        saving = true
+                        saveFailed = false
                         viewModel.updateClinicSettings(
                             settings.copy(
                                 clinicName = clinicName.trim(),
@@ -4266,8 +4273,10 @@ Row(
                                 overdueInstallmentTemplate = overdueInstallmentTemplate,
                                 postOpTemplate = postOpTemplate
                             )
-                        )
-                        onBack()
+                        ) { saved ->
+                            saving = false
+                            if (saved) onBack() else saveFailed = true
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
@@ -6435,9 +6444,9 @@ fun AccountTransactionsDialog(
         val isCredit: Boolean
     )
 
-    val txRows = remember(payments, expensePayments, personalTxs, clinicExpenses, account.id, patients) {
+    val txRows = remember(payments, expensePayments, personalTxs, clinicExpenses, account.id, patients, isPersian) {
         val rows = mutableListOf<AccountTxRow>()
-        payments.filter { !it.isDeleted && it.bankAccountId == account.id }.forEach { p ->
+        payments.filter { it.bankAccountId == account.id && it.cashBankDelta != 0L }.forEach { p ->
             val patient = patients.firstOrNull { it.id == p.patientId }
             val patientName = patient?.name ?: (if (isPersian) "ناشناس" else "Unknown")
             rows.add(
@@ -6450,31 +6459,31 @@ fun AccountTransactionsDialog(
                         "POS" -> if (isPersian) "کارتخوان" else "POS"
                         else -> if (isPersian) "انتقال وجه" else "Fund transfer"
                     },
-                    amount = p.amount,
-                    isCredit = true
+                    amount = kotlin.math.abs(p.cashBankDelta),
+                    isCredit = p.cashBankDelta > 0
                 )
             )
         }
-        expensePayments.filter { !it.isDeleted && it.bankAccountId == account.id }.forEach { ep ->
+        expensePayments.filter { it.bankAccountId == account.id && it.cashBankDelta != 0L }.forEach { ep ->
             val expense = clinicExpenses.firstOrNull { it.id == ep.clinicExpenseId }
             rows.add(
                 AccountTxRow(
                     date = ep.date,
                     title = if (isPersian) "پرداختی هزینه مطب" else "Clinic expense payment",
                     detail = listOfNotNull(expense?.category, ep.note).filter { it.isNotBlank() }.joinToString(" - ").ifBlank { ep.method },
-                    amount = ep.amount,
-                    isCredit = false
+                    amount = kotlin.math.abs(ep.cashBankDelta),
+                    isCredit = ep.cashBankDelta > 0
                 )
             )
         }
-        personalTxs.filter { !it.isDeleted && it.bankAccountId == account.id }.forEach { t ->
+        personalTxs.filter { it.bankAccountId == account.id && it.cashBankDelta != 0L }.forEach { t ->
             rows.add(
                 AccountTxRow(
                     date = t.date,
                     title = if (isPersian) "تراکنش شخصی" else "Personal transaction",
                     detail = t.description,
-                    amount = t.amount,
-                    isCredit = t.type == "INCOME"
+                    amount = kotlin.math.abs(t.cashBankDelta),
+                    isCredit = t.cashBankDelta > 0
                 )
             )
         }

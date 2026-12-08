@@ -109,6 +109,24 @@ class SyncEngine(
         }
     }
 
+    internal data class PushFeedback(val status: Status, val pending: Int) {
+        enum class Status { GUEST, OFFLINE, INCOMPLETE, SYNCED }
+    }
+
+    internal suspend fun pushPendingForUser(): PushFeedback = withContext(Dispatchers.IO) {
+        val dao = database.pendingSyncOpDao()
+        if (isGuestMode) return@withContext PushFeedback(PushFeedback.Status.GUEST, dao.countOnce())
+        if (!isOnlineNow()) return@withContext PushFeedback(PushFeedback.Status.OFFLINE, dao.countOnce())
+        pushPending()
+        val pending = dao.countOnce()
+        val status = when {
+            !isOnlineNow() && pending > 0 -> PushFeedback.Status.OFFLINE
+            pending > 0 -> PushFeedback.Status.INCOMPLETE
+            else -> PushFeedback.Status.SYNCED
+        }
+        PushFeedback(status, pending)
+    }
+
     /**
      * ارسالِ همهٔ عملیاتِ معلقِ صف به Supabase. batchها پشتِ‌سرِ‌هم پردازش می‌شوند تا
      * صف کاملاً خالی شود (نه فقط batchِ ۵۰تاییِ اول)، چون logout() بلافاصله بعد از

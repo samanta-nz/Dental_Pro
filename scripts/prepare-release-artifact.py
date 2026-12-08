@@ -36,6 +36,8 @@ export = subprocess.check_output(['keytool', '-exportcert', '-keystore', signing
     '-alias', signing['keyAlias'], '-storepass:env', 'DENTAL_VERIFY_PASSWORD'], env=env, stderr=subprocess.PIPE)
 if certificate != hashlib.sha256(export).hexdigest():
     raise SystemExit('APK signer does not match the configured release key.')
+if certificate != 'a733266c0c7cf78db6ea99286e103385e52a76ebab3858fb91824a259988ce84':
+    raise SystemExit('APK signer differs from the published update certificate.')
 subprocess.run([str(sdk/'zipalign'), '-c', '-P', '16', '4', str(apk)], check=True)
 badging = subprocess.check_output([str(sdk/'aapt'), 'dump', 'badging', str(apk)], text=True)
 expected = f"name='com.dentalpro.clinic' versionCode='{code}' versionName='{name}'"
@@ -43,6 +45,16 @@ if expected not in badging.splitlines()[0] or 'application-debuggable' in badgin
     raise SystemExit('APK package/version/build type is incorrect.')
 libraries = []
 with zipfile.ZipFile(apk) as archive:
+    asset_path = 'assets/bank-sms-patterns.json'
+    if asset_path not in archive.namelist():
+        raise SystemExit('The bundled bank SMS templates are missing from the APK.')
+    asset = archive.read(asset_path)
+    if asset != Path('app/src/main/' + asset_path).read_bytes():
+        raise SystemExit('The APK does not contain the committed bank SMS templates.')
+    banks = json.loads(asset)
+    bank_template_count = sum(len(bank['TransactionTypes']) for bank in banks)
+    if len(banks) != 47 or bank_template_count != 1077:
+        raise SystemExit('The bundled bank SMS template catalog is incomplete.')
     for entry in archive.namelist():
         if not entry.startswith('lib/arm64-v8a/') or not entry.endswith('.so'):
             continue
@@ -80,6 +92,7 @@ sha = hashlib.sha256(target.read_bytes()).hexdigest()
     'apk_sha256': sha, 'apk_size_bytes': target.stat().st_size,
     'signing_certificate_sha256': certificate, 'unit_tests': counts,
     'lint_errors': 0, 'arm64_libraries_16kb': libraries,
+    'bank_sms_templates': bank_template_count, 'bank_sms_catalog_sha256': hashlib.sha256(asset).hexdigest(),
     'commit': os.environ.get('GITHUB_SHA'), 'physical_device_tested': False,
 }, indent=2) + '\n')
 if os.environ.get('GITHUB_OUTPUT'):

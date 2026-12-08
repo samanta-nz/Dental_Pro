@@ -16,7 +16,8 @@ import com.example.feature.auth.UserRole
 @Composable
 fun AccessDeniedScreen(
     userRole: UserRole,
-    requiredRoleName: String = "پزشک"
+    isPersian: Boolean = true,
+    onBack: (() -> Unit)? = null
 ) {
     Box(
         modifier = Modifier
@@ -40,24 +41,28 @@ fun AccessDeniedScreen(
             ) {
                 Icon(
                     imageVector = Icons.Default.Lock,
-                    contentDescription = "Access Denied",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(56.dp)
                 )
 
                 Text(
-                    text = "عدم دسترسی به این بخش",
+                    text = if (isPersian) "عدم دسترسی به این بخش" else "Access denied",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.error
                 )
 
                 Text(
-                    text = "نقش فعال شما (${userRole.titleFa}) اجازه دسترسی به این ماژول را ندارد. این بخش نیاز به سطح دسترسی $requiredRoleName دارد.",
+                    text = if (isPersian) "نقش ${userRole.titleFa} اجازه دسترسی به این بخش را ندارد."
+                        else "The ${userRole.titleEn} role cannot access this section.",
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                onBack?.let { action ->
+                    TextButton(onClick = action) { Text(if (isPersian) "بازگشت" else "Back") }
+                }
             }
         }
     }

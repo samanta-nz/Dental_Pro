@@ -1217,7 +1217,14 @@ fun PatientsScreen(viewModel: DentalViewModel) {
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (showArchived) {
+                    if (searchQuery.isNotBlank() || (!showArchived && activePatientList.isNotEmpty() && filterCategory != "ALL")) {
+                        com.example.ui.components.EmptyStateView(
+                            title = if (isPersian) "پرونده‌ای با این جست‌وجو یا فیلتر پیدا نشد" else "No matching patient records",
+                            subtitle = if (isPersian) "متن جست‌وجو یا فیلتر را تغییر دهید." else "Change the search or filter.",
+                            actionLabel = if (isPersian) "پاک‌کردن فیلتر" else "Clear filters",
+                            onAction = { searchQuery = ""; filterCategory = "ALL" }
+                        )
+                    } else if (showArchived) {
                         com.example.ui.components.EmptyStateView(
                             title = if (isPersian) "آرشیو خالی است" else "Archive is empty",
                             subtitle = if (isPersian) "بیماران بایگانی‌شده در اینجا نمایش داده می‌شوند." else "Archived patients appear here.",
@@ -4638,6 +4645,9 @@ fun AddPaymentForm(
     var chequePhotoFileId by remember(editKey) { mutableStateOf(existingPayment?.chequePhotoFileId) }
     var selectedAccountId by remember(editKey) { mutableStateOf(existingPayment?.bankAccountId) }
     var selectedDepositSmsId by remember { mutableStateOf<String?>(null) }
+    val pendingDeposits by viewModel.unregisteredBankSmsList.collectAsStateWithLifecycle()
+    var savingSms by remember { mutableStateOf(false) }
+    var smsSaveError by remember { mutableStateOf<String?>(null) }
     var paymentDate by remember(editKey) { mutableLongStateOf(existingPayment?.date ?: System.currentTimeMillis()) }
     val bankAccounts by viewModel.bankAccounts.collectAsStateWithLifecycle()
     val allPaymentsForPos by viewModel.allPayments.collectAsStateWithLifecycle()
@@ -4854,7 +4864,6 @@ fun AddPaymentForm(
                         }
                     }
                 }
-                val pendingDeposits by viewModel.unregisteredBankSmsList.collectAsStateWithLifecycle()
                 val depositSms = pendingDeposits.filter { !it.isDeleted && it.type == "DEPOSIT" }
                 if (depositSms.isNotEmpty()) {
                     Text(
@@ -4875,6 +4884,8 @@ fun AddPaymentForm(
                                     selectedDepositSmsId = if (selected) null else sms.smsNativeId
                                     if (!selected) {
                                         amountStr = sms.amountTomans.toString()
+                                        selectedAccountId = com.example.util.matchBankSmsAccount(sms.accountNumberRaw, bankAccounts)?.id
+                                        smsSaveError = null
                                     }
                                 }
                             ) {
@@ -5029,10 +5040,43 @@ fun AddPaymentForm(
                     )
                 }
             } else {
+            smsSaveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
+                enabled = !savingSms,
                 onClick = {
                     attemptedSubmit = true
-                    val amount = amountStr.toEnglishLong()
+                    val amount = com.example.ui.components.parseGroupedAmount(amountStr)
+                    val depositId = selectedDepositSmsId
+                    if (paymentType == "CARD" && existingPayment == null && depositId != null) {
+                        val sms = pendingDeposits.firstOrNull { it.smsNativeId == depositId }
+                        val accountId = selectedAccountId
+                        if (sms == null || accountId == null || sms.amountTomans != amount) {
+                            smsSaveError = if (isPersian) "حساب بانکی و مبلغ همان پیامک را بررسی کنید"
+                                else "Check the bank account and the amount from the selected message"
+                            return@Button
+                        }
+                        savingSms = true
+                        smsSaveError = null
+                        viewModel.registerBankSmsTransaction(
+                            isDeposit = true,
+                            bankAccountId = accountId,
+                            allocations = listOf(com.example.ui.BankSmsAllocation(
+                                kind = "PATIENT", targetId = patientId,
+                                targetName = viewModel.patients.value.firstOrNull { it.id == patientId }?.name.orEmpty(),
+                                amount = amount, description = ""
+                            )),
+                            smsNativeId = sms.smsNativeId,
+                            queueItemId = sms.id,
+                            smsTimestamp = com.example.util.BankSmsEngine.smsDateTimeToTimestamp(sms.dateStr, sms.timeStr),
+                            assistantIds = com.example.ui.components.joinAssistantSyncIds(selectedAssistantSyncIds),
+                            onFailure = { reason ->
+                                savingSms = false
+                                smsSaveError = if (isPersian) reason else "The bank SMS payment could not be saved"
+                            },
+                            onDone = { savingSms = false; onSaved() }
+                        )
+                        return@Button
+                    }
                     if (amountError == null) {
                         val dueTimestamp = if (paymentType == "CHEQUE") {
                             existingPayment?.chequeDueDate ?: run {
@@ -7640,6 +7684,15 @@ fun MoreModulesGridScreen(viewModel: DentalViewModel) {
                         icon = Icons.Default.Badge,
                         onClick = { viewModel.currentTab.value = "staff_management" },
                         modifier = Modifier.weight(1f)
+                    )
+                }
+                if (viewModel.hasModuleAccess("templates")) {
+                    ModuleMenuCard(
+                        title = if (isPersian) "قالب‌های دارویی" else "Prescription templates",
+                        desc = if (isPersian) "مدیریت قالب‌های نسخه" else "Manage prescription templates",
+                        icon = Icons.Default.Medication,
+                        onClick = { viewModel.currentTab.value = "drug_templates" },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

@@ -4305,6 +4305,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         // تاریخ خودِ پیامک بانکی (میلی‌ثانیه). اگر null باشد، تاریخ امروز استفاده می‌شود.
         // درخواست کاربر: تاریخِ تراکنش باید برابر تاریخِ پیامک ثبت شود، نه روزِ ثبت.
         smsTimestamp: Long? = null,
+        assistantIds: String = "",
         onFailure: ((String) -> Unit)? = null,
         onDone: (() -> Unit)? = null
     ) {
@@ -4375,7 +4376,8 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                                         bankAccountId = bankAccountId,
                                         sourceSmsNativeId = smsRow.smsNativeId,
                                         date = txnDate,
-                                        notes = alloc.description.ifBlank { null }
+                                        notes = alloc.description.ifBlank { null },
+                                        assistantIds = assistantIds
                                     )
                                 )
                                 else -> repository.insertTransaction(
@@ -4609,10 +4611,22 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Settings
-    fun updateClinicSettings(clinicSettings: ClinicSettings) {
-        if (!authorizeDomain("settings", "UPDATE_CLINIC_SETTINGS", doctorOnly = true)) return
+    fun updateClinicSettings(clinicSettings: ClinicSettings, onResult: ((Boolean) -> Unit)? = null) {
+        if (!authorizeDomain("settings", "UPDATE_CLINIC_SETTINGS", doctorOnly = true)) {
+            onResult?.invoke(false)
+            return
+        }
         viewModelScope.launch {
-            repository.insertSettings(clinicSettings)
+            val saved = try {
+                repository.insertSettings(clinicSettings)
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("DentalViewModel", "Clinic settings could not be saved", e)
+                false
+            }
+            onResult?.invoke(saved)
         }
     }
 

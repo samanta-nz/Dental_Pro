@@ -66,11 +66,11 @@ fun appTypography(): Typography {
     titleMedium = base.titleMedium.copy(fontFamily = title),
     titleSmall = base.titleSmall.copy(fontFamily = title),
     bodyLarge = base.bodyLarge.copy(fontFamily = text),
-    bodyMedium = base.bodyMedium.copy(fontFamily = text),
-    bodySmall = base.bodySmall.copy(fontFamily = text),
+    bodyMedium = base.bodyMedium.copy(fontFamily = text, fontSize = 14.sp, lineHeight = 22.sp),
+    bodySmall = base.bodySmall.copy(fontFamily = text, fontSize = 12.sp, lineHeight = 18.sp),
     labelLarge = base.labelLarge.copy(fontFamily = title),
-    labelMedium = base.labelMedium.copy(fontFamily = text),
-    labelSmall = base.labelSmall.copy(fontFamily = text)
+    labelMedium = base.labelMedium.copy(fontFamily = text, fontSize = 12.sp, lineHeight = 17.sp),
+    labelSmall = base.labelSmall.copy(fontFamily = text, fontSize = 11.sp, lineHeight = 16.sp)
   )
 }
 

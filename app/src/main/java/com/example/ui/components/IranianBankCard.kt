@@ -171,7 +171,7 @@ fun IranianBankCard(
 
     // ستونِ کلی: خودِ کارت + (زیرِ کارت) شبا و دکمه‌های اشتراک‌گذاری
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.widthIn(max = 520.dp).fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // ——— خودِ کارت با ابعاد واقعی ———
@@ -464,6 +464,22 @@ fun IranianBankCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+        }
+
+        if (account.cardNumber.isNotBlank()) {
+            TextButton(
+                onClick = { copyToClipboard(context, account.cardNumber, "شماره کارت کپی شد") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Outlined.ContentCopy, contentDescription = "کپی شماره کارت", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(formattedCardNumber, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (onEdit != null) {
+            TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("ویرایش کارت")
             }
         }
 
