@@ -8,6 +8,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.data.AppDatabase
 import com.example.data.DentalRepository
+import com.example.data.countsAsPartyPayment
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -67,7 +68,7 @@ class ReminderCheckWorker(context: Context, params: WorkerParameters) : Coroutin
             // در ۲۴ ساعت آینده است، اعلان می‌گیرد.
             run {
                 val expenses = repository.allExpenses.first().filter { !it.isDeleted }
-                val expensePayments = repository.allExpensePayments.first().filter { !it.isDeleted }
+                val expensePayments = repository.allExpensePayments.first().filter { it.countsAsPartyPayment() }
                 val paidByExpense = expensePayments.groupBy { it.clinicExpenseId }
                     .mapValues { entry -> entry.value.sumOf { it.amount } }
                 fun isUnpaid(e: com.example.data.ClinicExpense): Boolean =

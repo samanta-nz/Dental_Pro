@@ -79,7 +79,7 @@ fun MyApplicationTheme(
   themeId: String = ThemeNeonTeal.id,
   darkTheme: Boolean = true, // Default to the futuristic dark aesthetic
   dynamicColor: Boolean = false, // Keep our own neon brand identity
-  fontScaleIndex: Int = 3,
+  fontScaleIndex: Int = 9,
   content: @Composable () -> Unit,
 ) {
   val palette = neonPaletteById(themeId)

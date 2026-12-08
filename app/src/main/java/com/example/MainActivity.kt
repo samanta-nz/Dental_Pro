@@ -116,19 +116,25 @@ class MainActivity : FragmentActivity() {
         ) {
           val isUnlocked by viewModel.isAppUnlocked.collectAsStateWithLifecycle()
           val initialOpenAppUpdate = intent?.getBooleanExtra("EXTRA_OPEN_APP_UPDATE", false) ?: false
+          val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
           if (isUnlocked) {
-            MainDentalScreen(
-              viewModel = viewModel,
-              initialBankSms = initialBankSms,
-              initialOpenAppUpdate = initialOpenAppUpdate,
-              bankSmsQueueId = bankSmsQueueId,
-              onBankSmsDismissed = {
-                bankSmsQueueId = null
-                initialBankSms = null
-                intent?.removeExtra(EXTRA_BANK_SMS_QUEUE_ID)
-                intent?.removeExtra("EXTRA_OPEN_BANK_SMS")
-              }
-            )
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides
+                    if (isPersian) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
+            ) {
+              MainDentalScreen(
+                viewModel = viewModel,
+                initialBankSms = initialBankSms,
+                initialOpenAppUpdate = initialOpenAppUpdate,
+                bankSmsQueueId = bankSmsQueueId,
+                onBankSmsDismissed = {
+                  bankSmsQueueId = null
+                  initialBankSms = null
+                  intent?.removeExtra(EXTRA_BANK_SMS_QUEUE_ID)
+                  intent?.removeExtra("EXTRA_OPEN_BANK_SMS")
+                }
+              )
+            }
           } else {
             AuthScreen(
               viewModel = viewModel,

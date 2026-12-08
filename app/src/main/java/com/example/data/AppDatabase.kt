@@ -73,7 +73,7 @@ interface TreatmentDao {
 
 @Dao
 interface PaymentDao {
-    @Query("SELECT * FROM Payment WHERE sourceSmsNativeId IN (:ids) AND isDeleted = 0")
+    @Query("SELECT * FROM payments WHERE sourceSmsNativeId IN (:ids) AND isDeleted = 0")
     suspend fun findByBankSms(ids: List<String>): List<Payment>
 
     @Query("SELECT * FROM payments WHERE syncId = :syncId LIMIT 1")
@@ -227,7 +227,7 @@ interface ClinicExpenseDao {
 
 @Dao
 interface ExpensePaymentDao {
-    @Query("SELECT * FROM ExpensePayment WHERE sourceSmsNativeId IN (:ids) AND isDeleted = 0")
+    @Query("SELECT * FROM expense_payments WHERE sourceSmsNativeId IN (:ids) AND isDeleted = 0")
     suspend fun findByBankSms(ids: List<String>): List<ExpensePayment>
 
     @Query("SELECT * FROM expense_payments WHERE syncId = :syncId LIMIT 1")
@@ -281,7 +281,7 @@ interface PartyAccountDao {
 
 @Dao
 interface PersonalTransactionDao {
-    @Query("SELECT * FROM PersonalTransaction WHERE sourceSmsNativeId IN (:ids) AND isDeleted = 0")
+    @Query("SELECT * FROM personal_transactions WHERE sourceSmsNativeId IN (:ids) AND isDeleted = 0")
     suspend fun findByBankSms(ids: List<String>): List<PersonalTransaction>
 
     @Query("SELECT * FROM personal_transactions WHERE syncId = :syncId LIMIT 1")
@@ -326,6 +326,9 @@ interface TreatmentTemplateDao {
 
 @Dao
 interface PrescriptionDao {
+    @Query("SELECT * FROM prescriptions WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): Prescription?
+
     @Query("SELECT * FROM prescriptions WHERE syncId = :syncId LIMIT 1")
     suspend fun getBySyncId(syncId: String): Prescription?
 

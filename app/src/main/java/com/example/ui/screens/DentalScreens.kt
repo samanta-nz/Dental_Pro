@@ -1117,6 +1117,7 @@ fun PatientsScreen(viewModel: DentalViewModel) {
     }
 
     if (selectedPatientId != null && selectedPatient != null) {
+        androidx.activity.compose.BackHandler { viewModel.selectedPatientId.value = null }
         // Patient Detailed Medical & Billing View (Interactive split layout)
         PatientDetailsView(
             patient = selectedPatient!!,
@@ -2534,7 +2535,10 @@ fun PatientDetailsView(
             val protocolBodyFontSize = protoBase.sp
             val protocolSmallFontSize = (protoBase - 1).coerceAtLeast(7).sp
             // این دیالوگ هم مانند صفحه دستورالعمل بالینی از لغزنده سراسری فونت مستثنی است
-            val riskDialogDensity = androidx.compose.ui.unit.Density(density = LocalDensity.current.density, fontScale = 1f)
+            val riskDialogDensity = androidx.compose.ui.unit.Density(
+                density = LocalDensity.current.density,
+                fontScale = androidx.compose.ui.platform.LocalConfiguration.current.fontScale
+            )
 
             androidx.compose.runtime.CompositionLocalProvider(LocalDensity provides riskDialogDensity) {
             AlertDialog(
@@ -4098,8 +4102,15 @@ fun AddInstallmentDialog(
     var installmentCountStr by remember { mutableStateOf("1") }
     val isPersian = viewModel.isPersian.collectAsStateWithLifecycle().value
 
+    val amount = com.example.ui.components.parseGroupedAmount(amountStr)
+    val count = com.example.util.SmsNormalizer.toEnglishDigits(installmentCountStr).toIntOrNull()
+    val interval = com.example.util.SmsNormalizer.toEnglishDigits(daysOffset).toIntOrNull()
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(if (isPersian) "➕ ثبت اقساط جدید برای بیمار" else "➕ Add Patient Installment(s)", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -4120,14 +4131,16 @@ fun AddInstallmentDialog(
                     OutlinedTextField(
                         value = installmentCountStr,
                         onValueChange = { installmentCountStr = it },
-                        label = { Text(if (isPersian) "تعداد اقساط (N)" else "Count (N)") },
+                        label = { Text(if (isPersian) "تعداد اقساط (۱ تا ۱۲۰)" else "Count (1–120)") },
+                        isError = count == null || count !in 1..120,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = daysOffset,
                         onValueChange = { daysOffset = it },
-                        label = { Text(if (isPersian) "فاصله اقساط (روز)" else "Interval (Days)") },
+                        label = { Text(if (isPersian) "فاصله (۱ تا ۳۶۶ روز)" else "Interval (1–366 days)") },
+                        isError = interval == null || interval !in 1..366,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
@@ -4138,37 +4151,29 @@ fun AddInstallmentDialog(
                     label = { Text(if (isPersian) "توضیحات یا شماره چک/ضمانت" else "Note / Cheque Info") },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (failed) Text(if (isPersian) "ذخیره اقساط انجام نشد" else "Could not save installments", color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val amount = amountStr.toEnglishLong()
-                    val offset = daysOffset.toEnglishLong().coerceAtLeast(1)
-                    val count = installmentCountStr.toEnglishLong().coerceAtLeast(1).toInt()
-                    if (amount > 0) {
-                        for (i in 1..count) {
-                            val dueDate = System.currentTimeMillis() + (i * offset * 24 * 3600 * 1000L)
-                            val itemTitle = if (count > 1) "$title (قسط $i از $count)" else title
-                            viewModel.addInstallment(
-                                patientId = patientId,
-                                treatmentId = null,
-                                title = itemTitle,
-                                amount = amount,
-                                dueDate = dueDate,
-                                note = note
-                            )
-                        }
-                        onDismiss()
+                    val number = count ?: return@Button
+                    val days = interval ?: return@Button
+                    saving = true
+                    failed = false
+                    scope.launch {
+                        val saved = viewModel.addInstallmentSchedule(patientId, title.trim(), amount, number, days, note.trim())
+                        saving = false
+                        if (saved) onDismiss() else failed = true
                     }
                 },
-                enabled = amountStr.toEnglishLong() > 0
+                enabled = !saving && amount > 0 && title.isNotBlank() && count != null && count in 1..120 && interval != null && interval in 1..366
             ) {
                 Text(if (isPersian) "ثبت اقساط" else "Save Installments")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !saving) {
                 Text(if (isPersian) "انصراف" else "Cancel")
             }
         }
@@ -4346,6 +4351,8 @@ fun AddTreatmentForm(
     var discountStr by remember { mutableStateOf("") }
     var selectedTeeth by remember { mutableStateOf("") }
     var attemptedSubmit by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
     val titleError = if (title.isBlank()) "شرح درمان الزامی است" else null
     val costError = if (!com.example.util.isValidAmount(costStr)) "هزینه باید یک عدد معتبر و غیرمنفی باشد" else null
 
@@ -4558,12 +4565,18 @@ fun AddTreatmentForm(
                 singleLine = true
             )
 
+            if (saveFailed) Text(viewModel.label("save") + if (isPersian) " انجام نشد" else " failed", color = MaterialTheme.colorScheme.error)
             Button(
+                enabled = !saving,
                 onClick = {
                     attemptedSubmit = true
-                    val cost = costStr.toEnglishLong()
-                    val discount = discountStr.toEnglishLong()
-                    if (titleError == null && costError == null) {
+                    val cost = com.example.ui.components.parseGroupedAmount(costStr)
+                    val discount = com.example.ui.components.parseGroupedAmount(discountStr)
+                    if (titleError == null && costError == null && com.example.ui.components.amountDigitsOf(costStr).isNotEmpty() &&
+                        (discountStr.isBlank() || com.example.ui.components.amountDigitsOf(discountStr).isNotEmpty())
+                    ) {
+                        saving = true
+                        saveFailed = false
                         var finalNote = note
                         val lowerTitle = title.lowercase()
                         if ((lowerTitle.contains("عصب") || lowerTitle.contains("rct") || lowerTitle.contains("endo") || lowerTitle.contains("ریشه") || lowerTitle.contains("کانال"))
@@ -4580,8 +4593,12 @@ fun AddTreatmentForm(
                             selectedTeeth = selectedTeeth,
                             notes = finalNote,
                             assistantIds = com.example.ui.components.joinAssistantSyncIds(selectedAssistantSyncIds)
-                        )
-                        onSaved()
+                        ) { saved ->
+                            saving = false
+                            if (saved) onSaved() else saveFailed = true
+                        }
+                    } else {
+                        saveFailed = true
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),

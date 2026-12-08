@@ -106,10 +106,10 @@ fun AppUpdateDialog(
                     color = Color.Gray
                 )
 
-                val typeLabel = when (info.updateType) {
-                    AppUpdateManager.UpdateType.MAJOR -> if (isPersian) "🔴 آپدیت اصلی — نصب اجباری (نوع ۱)" else "🔴 Major update — mandatory (Type 1)"
-                    AppUpdateManager.UpdateType.MINOR -> if (isPersian) "🟡 تغییرات جزیی — اختیاری" else "🟡 Minor update — optional"
-                    AppUpdateManager.UpdateType.PATCH -> if (isPersian) "🟢 بهبود و رفع باگ" else "🟢 Fixes & improvements"
+                val typeLabel = if (info.isMandatory) {
+                    if (isPersian) "به‌روزرسانی اجباری" else "Mandatory update"
+                } else {
+                    if (isPersian) "به‌روزرسانی اختیاری" else "Optional update"
                 }
                 Text(
                     text = typeLabel,
@@ -359,7 +359,7 @@ fun AppUpdateDialog(
                 Text(
                     text = when {
                         downloading -> if (isPersian) "در حال دانلود... ${(progress * 100).toInt()}٪" else "Downloading... ${(progress * 100).toInt()}%"
-                        downloadedFile != null -> if (isPersian) "نصب (بستن اپ)" else "Install (close app)"
+                        downloadedFile != null -> if (isPersian) "نصب" else "Install"
                         else -> if (isPersian) "دانلود و نصب" else "Download & Install"
                     },
                     fontWeight = FontWeight.Bold

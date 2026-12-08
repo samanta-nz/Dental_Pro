@@ -64,7 +64,14 @@ sealed class DentalRoute(val route: String) {
 }
 
 private const val URI_SCHEME = "dental://app"
-private const val WEB_SCHEME = "https://dentalpro.app"
+
+private fun NavHostController.openMainTab(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
 
 @Composable
 fun DentalNavGraph(
@@ -74,7 +81,6 @@ fun DentalNavGraph(
 ) {
     val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
-    val selectedPatientId by viewModel.selectedPatientId.collectAsStateWithLifecycle()
     val userRole by viewModel.currentUserRole.collectAsStateWithLifecycle()
 
     // Sync ViewModel's currentTab changes to NavController
@@ -82,14 +88,10 @@ fun DentalNavGraph(
         val currentDestination = navController.currentBackStackEntry?.destination?.route
         if (currentDestination != currentTab) {
             when (currentTab) {
-                "dashboard" -> navController.navigate(DentalRoute.Dashboard.route) { launchSingleTop = true }
-                "patients" -> {
-                    if (selectedPatientId == null) {
-                        navController.navigate(DentalRoute.Patients.route) { launchSingleTop = true }
-                    }
-                }
-                "appointments" -> navController.navigate(DentalRoute.Appointments.route) { launchSingleTop = true }
-                "more" -> navController.navigate(DentalRoute.More.route) { launchSingleTop = true }
+                "dashboard" -> navController.openMainTab(DentalRoute.Dashboard.route)
+                "patients" -> navController.openMainTab(DentalRoute.Patients.route)
+                "appointments" -> navController.openMainTab(DentalRoute.Appointments.route)
+                "more" -> navController.openMainTab(DentalRoute.More.route)
                 "vendors" -> navController.navigate(DentalRoute.Vendors.route) { launchSingleTop = true }
                 "labs" -> navController.navigate(DentalRoute.Labs.route) { launchSingleTop = true }
                 "maintenance" -> navController.navigate(DentalRoute.Maintenance.route) { launchSingleTop = true }
@@ -120,7 +122,6 @@ fun DentalNavGraph(
             route = DentalRoute.Dashboard.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/dashboard" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/dashboard" }
             )
         ) {
             viewModel.currentTab.value = "dashboard"
@@ -142,7 +143,6 @@ fun DentalNavGraph(
             route = DentalRoute.Patients.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/patients" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/patients" }
             )
         ) {
             viewModel.currentTab.value = "patients"
@@ -158,7 +158,6 @@ fun DentalNavGraph(
             arguments = listOf(navArgument("patientId") { type = NavType.LongType }),
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/patient/{patientId}" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/patient/{patientId}" }
             )
         ) { backStackEntry ->
             val pId = backStackEntry.arguments?.getLong("patientId") ?: -1L
@@ -176,7 +175,6 @@ fun DentalNavGraph(
             route = DentalRoute.Appointments.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/appointments" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/appointments" }
             )
         ) {
             viewModel.currentTab.value = "appointments"
@@ -191,7 +189,6 @@ fun DentalNavGraph(
             route = DentalRoute.More.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/more" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/more" }
             )
         ) {
             viewModel.currentTab.value = "more"
@@ -202,7 +199,6 @@ fun DentalNavGraph(
             route = DentalRoute.Vendors.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/vendors" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/vendors" }
             )
         ) {
             viewModel.currentTab.value = "vendors"
@@ -217,7 +213,6 @@ fun DentalNavGraph(
             route = DentalRoute.Labs.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/labs" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/labs" }
             )
         ) {
             viewModel.currentTab.value = "labs"
@@ -232,7 +227,6 @@ fun DentalNavGraph(
             route = DentalRoute.Maintenance.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/maintenance" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/maintenance" }
             )
         ) {
             viewModel.currentTab.value = "maintenance"
@@ -247,7 +241,6 @@ fun DentalNavGraph(
             route = DentalRoute.Expenses.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/expenses" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/expenses" }
             )
         ) {
             viewModel.currentTab.value = "expenses"
@@ -262,7 +255,6 @@ fun DentalNavGraph(
             route = DentalRoute.Personal.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/personal" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/personal" }
             )
         ) {
             viewModel.currentTab.value = "personal"
@@ -278,7 +270,6 @@ fun DentalNavGraph(
             route = DentalRoute.DrugTemplates.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/drug_templates" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/drug_templates" }
             )
         ) {
             viewModel.currentTab.value = "drug_templates"
@@ -289,7 +280,6 @@ fun DentalNavGraph(
             route = DentalRoute.Templates.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/templates" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/templates" }
             )
         ) {
             viewModel.currentTab.value = "templates"
@@ -307,7 +297,6 @@ fun DentalNavGraph(
             route = DentalRoute.Bank.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/bank" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/bank" }
             )
         ) {
             viewModel.currentTab.value = "bank"
@@ -325,7 +314,6 @@ fun DentalNavGraph(
             route = DentalRoute.Cheques.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/cheques" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/cheques" }
             )
         ) {
             viewModel.currentTab.value = "cheques"
@@ -343,7 +331,6 @@ fun DentalNavGraph(
             route = DentalRoute.Reports.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/reports" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/reports" }
             )
         ) {
             viewModel.currentTab.value = "reports"
@@ -361,7 +348,6 @@ fun DentalNavGraph(
             route = DentalRoute.Settings.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/settings" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/settings" }
             )
         ) {
             viewModel.currentTab.value = "settings"
@@ -398,7 +384,6 @@ fun DentalNavGraph(
             route = DentalRoute.StaffManagement.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/staff_management" },
-                navDeepLink { uriPattern = "$WEB_SCHEME/staff_management" }
             )
         ) {
             viewModel.currentTab.value = "staff_management"

@@ -65,6 +65,7 @@ fun AuthScreen(viewModel: DentalViewModel, onUnlocked: () -> Unit) {
                 viewModel.markProfileSetupComplete()
             }
             awaitingGoogle = false
+            viewModel.loadRestoredRolePins()
             if (viewModel.hasDoctorPinConfigured() || viewModel.hasPinConfigured(UserRole.ASSISTANT)) {
                 needsLock = true
             } else {

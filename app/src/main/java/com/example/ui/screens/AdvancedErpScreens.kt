@@ -5812,26 +5812,26 @@ fun BankAccountsManagerScreen(
                         onShowTransactions = { cashAccountToShowTx = account }
                     )
                 }
-                if (hiddenCount > 0) {
-                    item {
-                        TextButton(
-                            onClick = { showHiddenCards = !showHiddenCards },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                if (showHiddenCards) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (showHiddenCards)
-                                    (if (isPersian) "پنهان‌کردن کارت‌های مخفی" else "Hide masked cards")
-                                else
-                                    (if (isPersian) "نمایش $hiddenCount کارت مخفی" else "Show $hiddenCount hidden card(s)"),
-                                fontSize = 12.sp
-                            )
-                        }
+            }
+            if (hiddenCount > 0) {
+                item {
+                    TextButton(
+                        onClick = { showHiddenCards = !showHiddenCards },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            if (showHiddenCards) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (showHiddenCards)
+                                (if (isPersian) "پنهان‌کردن کارت‌های مخفی" else "Hide masked cards")
+                            else
+                                (if (isPersian) "نمایش $hiddenCount کارت مخفی" else "Show $hiddenCount hidden card(s)"),
+                            fontSize = 12.sp
+                        )
                     }
                 }
             }

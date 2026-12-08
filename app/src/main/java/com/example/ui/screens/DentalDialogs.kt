@@ -454,12 +454,13 @@ internal fun parseDayFirstBirthDate(text: String): Triple<Int, Int, Int>? = pars
 
 /** Returns Triple(year, month, day). */
 internal fun parseYearFirstBirthDate(text: String): Triple<Int, Int, Int>? {
-    val parts = text.split('/').map { it.trim() }
-    if (parts.size != 3) return null
+    val parts = com.example.util.SmsNormalizer.toEnglishDigits(text).split('/').map { it.trim() }
+    if (parts.size != 3 || parts[0].length != 4) return null
     val y = parts[0].toIntOrNull() ?: return null
     val m = parts[1].toIntOrNull() ?: return null
     val d = parts[2].toIntOrNull() ?: return null
-    if (d !in 1..31 || m !in 1..12 || y !in 1200..1500) return null
+    if (m !in 1..12 || y !in 1200..1500) return null
+    if (d !in 1..com.example.util.PersianCalendarHelper.getDaysInMonth(y, m)) return null
     return Triple(y, m, d)
 }
 
@@ -564,7 +565,7 @@ fun AddPatientDialog(
     isPersian: Boolean = true,
     initialPatient: Patient? = null
 ) {
-    val initialAddrParts = initialPatient?.address?.split(" - ") ?: emptyList()
+    val initialAddrParts = initialPatient?.address?.split(" - ", limit = 3) ?: emptyList()
     var name by remember { mutableStateOf(initialPatient?.name ?: "") }
     // فقط ۹ رقمِ محلی نگهداری می‌شود؛ پیشوند «+989» ثابت است و کاربر آن را نمی‌بیند/نمی‌زند
     var phoneDigits by remember { mutableStateOf(com.example.util.IranMobile.toLocalDigits(initialPatient?.phone ?: "")) }
@@ -576,7 +577,7 @@ fun AddPatientDialog(
     var birthDate by remember { mutableStateOf(formatBirthDateDayFirst(initialPatient?.birthDate ?: "")) }
     var selectedProvince by remember { mutableStateOf(if (initialPatient == null) "آذربایجان شرقی" else initialAddrParts.getOrNull(0) ?: "") }
     var selectedCity by remember { mutableStateOf(if (initialPatient == null) "تبریز" else initialAddrParts.getOrNull(1) ?: "") }
-    var streetAddress by remember { mutableStateOf(initialAddrParts.getOrNull(2) ?: initialAddrParts.drop(2).joinToString(" - ")) }
+    var streetAddress by remember { mutableStateOf(initialAddrParts.getOrNull(2).orEmpty()) }
     var preferredMessenger by remember { mutableStateOf(if (initialPatient?.preferredMessenger?.isNotBlank() == true) initialPatient.preferredMessenger else "واتساپ") }
     var referrer by remember { mutableStateOf(initialPatient?.referrer ?: "") }
     var selectedAssistantSyncIds by remember { mutableStateOf(initialPatient?.assistantIds?.split(",")?.filter { it.isNotBlank() } ?: emptyList()) }
@@ -1022,7 +1023,11 @@ fun AddPatientDialog(
 
                         val alertsString = selectedAlerts.joinToString("، ")
                         val medicationsString = selectedMedications.joinToString("، ")
-                        val age = ageStr.toIntOrNull() ?: 0
+                        val age = if (birthDate.isBlank()) {
+                            val entered = com.example.util.SmsNormalizer.toEnglishDigits(ageStr.trim())
+                            (if (entered.isBlank()) 0 else entered.toIntOrNull()?.takeIf { it in 0..120 })
+                        } else calculateJalaliAge(birthDate)
+                        if (age == null) return@Button
                         val assistIds = joinAssistantSyncIds(selectedAssistantSyncIds)
 
                         onConfirm(

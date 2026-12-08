@@ -436,6 +436,28 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         return prefs.getString("pin_hash_${role.code}", "")?.isNotBlank() == true
     }
 
+    suspend fun loadRestoredRolePins() {
+        val restored = repository.getSettingsOnce() ?: return
+        val doctorHash = restored.doctorPinHash.orEmpty()
+        val doctorSalt = restored.doctorPinSalt.orEmpty()
+        val assistantHash = restored.assistantPinHash.orEmpty()
+        val assistantSalt = restored.assistantPinSalt.orEmpty()
+        val editor = prefs.edit()
+        if (doctorHash.isNotBlank() && doctorSalt.isNotBlank() &&
+            !prefs.contains("pin_security_enabled")
+        ) {
+            pinHash.value = doctorHash
+            pinSalt.value = doctorSalt
+            isPinSecurityEnabled.value = true
+            editor.putBoolean("pin_security_enabled", true)
+                .putString("pin_hash_DOCTOR", doctorHash).putString("pin_salt_DOCTOR", doctorSalt)
+        }
+        if (assistantHash.isNotBlank() && assistantSalt.isNotBlank() && !prefs.contains("pin_hash_ASSISTANT")) {
+            editor.putString("pin_hash_ASSISTANT", assistantHash).putString("pin_salt_ASSISTANT", assistantSalt)
+        }
+        editor.apply()
+    }
+
     fun hasDoctorPinConfigured(): Boolean = hasPinConfigured(com.example.feature.auth.UserRole.DOCTOR)
 
     fun verifyRolePin(role: com.example.feature.auth.UserRole, pin: String): Boolean {
@@ -1646,6 +1668,37 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     val allPatientDocuments = repository.allPatientDocuments.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val allVendorInvoices = repository.allVendorInvoices.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    suspend fun addInstallmentSchedule(
+        patientId: Long, title: String, amount: Long, count: Int, intervalDays: Int, note: String
+    ): Boolean {
+        if (!authorizeDomain("billing", "ADD_INSTALLMENT")) return false
+        if (amount <= 0 || count !in 1..120 || intervalDays !in 1..366 || title.isBlank()) return false
+        return try {
+            repository.inTransaction {
+                val patient = database.patientDao().getPatientById(patientId)?.takeIf { !it.isDeleted }
+                    ?: return@inTransaction false
+                val start = java.time.ZonedDateTime.now()
+                for (index in 1..count) {
+                    insertInstallment(Installment(
+                        patientId = patientId,
+                        patientSyncId = patient.syncId,
+                        treatmentId = null,
+                        title = if (count > 1) "$title (قسط $index از $count)" else title,
+                        amount = amount,
+                        dueDate = start.plusDays(index.toLong() * intervalDays).toInstant().toEpochMilli(),
+                        note = note
+                    ))
+                }
+                true
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("DentalViewModel", "Installment schedule could not be saved", e)
+            false
+        }
+    }
+
     fun addInstallment(patientId: Long, treatmentId: Long?, title: String, amount: Long, dueDate: Long, note: String) {
         if (!authorizeDomain("billing", "ADD_INSTALLMENT")) return
         viewModelScope.launch {
@@ -2015,79 +2068,98 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun addTreatmentWithDetails(patientId: Long, title: String, cost: Long, discount: Long, selectedTeeth: String, notes: String = "", stages: String = "", assistantIds: String = "") {
-        if (!authorizeDomain("treatments", "ADD_TREATMENT")) return
+    fun addTreatmentWithDetails(
+        patientId: Long, title: String, cost: Long, discount: Long, selectedTeeth: String,
+        notes: String = "", stages: String = "", assistantIds: String = "", onResult: (Boolean) -> Unit = {}
+    ) {
+        if (!authorizeDomain("treatments", "ADD_TREATMENT")) {
+            onResult(false)
+            return
+        }
         viewModelScope.launch {
-            var finalStages = stages
-            if (finalStages.isBlank()) {
-                val matchedTemp = templates.value.find { temp ->
-                    title.contains(temp.title) || temp.title.contains(title)
-                }
-                if (matchedTemp != null && matchedTemp.stages.isNotBlank()) {
-                    finalStages = matchedTemp.stages
-                }
-            }
-            // مراحل همیشه در قالب رسمی ذخیره می‌شوند تا تفکیک جلسات پایدار بماند.
-            finalStages = joinStagesList(parseStagesList(finalStages))
-            
-            val isGroupedTherapy = title.contains("روکش") || title.contains("بریج") || title.lowercase().contains("crown") || title.lowercase().contains("bridge")
-            val teethList = selectedTeeth.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-            
-            val patientSyncId = patients.value.find { it.id == patientId }?.syncId ?: ""
-            
-            if (isGroupedTherapy && teethList.isNotEmpty()) {
-                // Grouped therapy (like bridges/crowns) - insert as a single treatment
-                val totalCost = cost * teethList.size
-                repository.insertTreatment(
-                    Treatment(
-                        patientId = patientId,
-                        patientSyncId = patientSyncId,
-                        title = "$title (دندان‌های ${selectedTeeth.trim()})",
-                        cost = totalCost,
-                        discount = discount,
-                        selectedTeeth = selectedTeeth.trim(),
-                        notes = notes,
-                        status = "PLANNED",
-                        stages = finalStages,
-                        assistantIds = assistantIds
-                    )
-                )
-            } else if (teethList.isNotEmpty()) {
-                // Separate therapy for each tooth — remainder of integer division on last tooth
-                val discounts = splitAmountAcrossUnits(discount, teethList.size)
-                teethList.forEachIndexed { index, tooth ->
-                    repository.insertTreatment(
-                        Treatment(
-                            patientId = patientId,
-                            patientSyncId = patientSyncId,
-                            title = "$title (دندان $tooth)",
-                            cost = cost,
-                            discount = discounts[index],
-                            selectedTeeth = tooth,
-                            notes = notes,
-                            status = "PLANNED",
-                            stages = finalStages,
-                            assistantIds = assistantIds
+            val saved = try {
+                repository.inTransaction {
+                    var finalStages = stages
+                    if (finalStages.isBlank()) {
+                        val matchedTemp = templates.value.find { temp ->
+                            title.contains(temp.title) || temp.title.contains(title)
+                        }
+                        if (matchedTemp != null && matchedTemp.stages.isNotBlank()) {
+                            finalStages = matchedTemp.stages
+                        }
+                    }
+                    // مراحل همیشه در قالب رسمی ذخیره می‌شوند تا تفکیک جلسات پایدار بماند.
+                    finalStages = joinStagesList(parseStagesList(finalStages))
+
+                    val isGroupedTherapy = title.contains("روکش") || title.contains("بریج") || title.lowercase().contains("crown") || title.lowercase().contains("bridge")
+                    val teethList = selectedTeeth.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+                    val patientSyncId = requireNotNull(database.patientDao().getPatientById(patientId)?.takeIf { !it.isDeleted }).syncId
+                    require(title.isNotBlank() && cost >= 0 && discount >= 0)
+                    val totalCost = Math.multiplyExact(cost, teethList.size.coerceAtLeast(1).toLong())
+                    require(discount <= totalCost)
+
+                    if (isGroupedTherapy && teethList.isNotEmpty()) {
+                        // Grouped therapy (like bridges/crowns) - insert as a single treatment
+                        repository.insertTreatment(
+                            Treatment(
+                                patientId = patientId,
+                                patientSyncId = patientSyncId,
+                                title = "$title (دندان‌های ${selectedTeeth.trim()})",
+                                cost = totalCost,
+                                discount = discount,
+                                selectedTeeth = selectedTeeth.trim(),
+                                notes = notes,
+                                status = "PLANNED",
+                                stages = finalStages,
+                                assistantIds = assistantIds
+                            )
                         )
-                    )
+                    } else if (teethList.isNotEmpty()) {
+                        // Separate therapy for each tooth — remainder of integer division on last tooth
+                        val discounts = splitAmountAcrossUnits(discount, teethList.size)
+                        teethList.forEachIndexed { index, tooth ->
+                            repository.insertTreatment(
+                                Treatment(
+                                    patientId = patientId,
+                                    patientSyncId = patientSyncId,
+                                    title = "$title (دندان $tooth)",
+                                    cost = cost,
+                                    discount = discounts[index],
+                                    selectedTeeth = tooth,
+                                    notes = notes,
+                                    status = "PLANNED",
+                                    stages = finalStages,
+                                    assistantIds = assistantIds
+                                )
+                            )
+                        }
+                    } else {
+                        // No teeth selected
+                        repository.insertTreatment(
+                            Treatment(
+                                patientId = patientId,
+                                patientSyncId = patientSyncId,
+                                title = title,
+                                cost = cost,
+                                discount = discount,
+                                selectedTeeth = selectedTeeth,
+                                notes = notes,
+                                status = "PLANNED",
+                                stages = finalStages,
+                                assistantIds = assistantIds
+                            )
+                        )
+                    }
                 }
-            } else {
-                // No teeth selected
-                repository.insertTreatment(
-                    Treatment(
-                        patientId = patientId,
-                        patientSyncId = patientSyncId,
-                        title = title,
-                        cost = cost,
-                        discount = discount,
-                        selectedTeeth = selectedTeeth,
-                        notes = notes,
-                        status = "PLANNED",
-                        stages = finalStages,
-                        assistantIds = assistantIds
-                    )
-                )
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("DentalViewModel", "Treatment could not be saved", e)
+                false
             }
+            onResult(saved)
         }
     }
 
@@ -2244,7 +2316,11 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                         chequeNumber = payment.chequeNumber,
                         chequeBank = payment.chequeBank,
                         chequeDueDate = payment.chequeDueDate,
-                        chequeStatus = if (payment.chequeStatus == "BOUNCED") "BOUNCED" else "PENDING",
+                        chequeStatus = when (payment.chequeStatus) {
+                            "BOUNCED" -> "BOUNCED"
+                            "TRANSFERRED" -> "TRANSFERRED"
+                            else -> "PENDING"
+                        },
                         updatedAt = System.currentTimeMillis()
                     )
                 )
@@ -2258,7 +2334,11 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                         chequeNumber = payment.chequeNumber,
                         chequeBank = payment.chequeBank,
                         chequeDueDate = payment.chequeDueDate,
-                        chequeStatus = if (payment.chequeStatus == "BOUNCED") "BOUNCED" else "PENDING",
+                        chequeStatus = when (payment.chequeStatus) {
+                            "BOUNCED" -> "BOUNCED"
+                            "TRANSFERRED" -> "TRANSFERRED"
+                            else -> "PENDING"
+                        },
                         updatedAt = System.currentTimeMillis()
                     )
                 )
@@ -2994,7 +3074,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                         chequeNumber = payment.chequeNumber,
                         chequeBank = payment.chequeBank,
                         chequeDueDate = payment.chequeDueDate,
-                        chequeStatus = "PENDING",
+                        chequeStatus = "TRANSFERRED",
                         note = desc
                     )
                 )
@@ -3582,7 +3662,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                         chequeNumber = payment.chequeNumber,
                         chequeDueDate = payment.chequeDueDate,
                         chequeBank = payment.chequeBank,
-                        chequeStatus = "PENDING",
+                        chequeStatus = "TRANSFERRED",
                         date = System.currentTimeMillis(),
                         note = desc
                     )
@@ -3954,6 +4034,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     // ---------- سطل آشغال پیامک‌های بانکی (باگ ۵) ----------
     /** حذف نرم: پیامک با isDeleted به سرور سینک می‌شود تا بعد از ورود دوباره هم در سطل آشغال بماند */
     fun trashBankSms(id: Long) {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         viewModelScope.launch(Dispatchers.IO) {
             val row = database.unregisteredBankSmsDao().getById(id) ?: return@launch
             repository.upsertUnregisteredBankSms(row.copy(isDeleted = true))
@@ -3963,6 +4044,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     /** بازگردانی پیامک از سطل آشغال به وضعیت قبلی‌اش (بدون تغییر وضعیت) */
     fun restoreBankSmsFromTrash(id: Long) {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         viewModelScope.launch(Dispatchers.IO) {
             val row = database.unregisteredBankSmsDao().getById(id) ?: return@launch
             repository.upsertUnregisteredBankSms(row.copy(isDeleted = false))
@@ -3972,6 +4054,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     /** خالی‌کردن کامل سطل آشغال — حذف قطعی محلی + عملیات DELETE برای سرور */
     fun emptyBankSmsTrash() {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         viewModelScope.launch(Dispatchers.IO) {
             val rows = database.unregisteredBankSmsDao().getDeletedList()
             rows.forEach { repository.deleteUnregisteredBankSms(it) }
@@ -3985,6 +4068,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     /** نادیده‌گرفتنِ گروهیِ چند پیامک. */
     fun ignorePendingSmsBulk(ids: Collection<Long>) {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         if (ids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             ids.forEach { id ->
@@ -3999,6 +4083,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     /** انتقالِ گروهی به سطل آشغال. */
     fun trashBankSmsBulk(ids: Collection<Long>) {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         if (ids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             ids.forEach { id ->
@@ -4011,6 +4096,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     /** بازگردانیِ گروهی به «ثبت‌نشده». */
     fun restoreBankSmsBulk(ids: Collection<Long>) {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         if (ids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             ids.forEach { id ->
@@ -4039,6 +4125,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun ignorePendingSms(id: Long) {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         viewModelScope.launch(Dispatchers.IO) {
             val row = database.unregisteredBankSmsDao().getById(id) ?: return@launch
             repository.upsertUnregisteredBankSms(row.copy(status = "IGNORED"))
@@ -4048,6 +4135,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     /** بازگردانی یک پیامک نادیده‌گرفته‌شده به لیست ثبت‌نشده‌ها */
     fun restoreIgnoredBankSms(id: Long) {
+        if (!authorizeDomain("payments", "MANAGE_BANK_SMS")) return
         viewModelScope.launch(Dispatchers.IO) {
             val row = database.unregisteredBankSmsDao().getById(id) ?: return@launch
             repository.upsertUnregisteredBankSms(row.copy(status = "PENDING"))

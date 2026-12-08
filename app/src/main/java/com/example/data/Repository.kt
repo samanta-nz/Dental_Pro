@@ -684,12 +684,20 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
     val allPrescriptions: Flow<List<Prescription>> = database.prescriptionDao().getAllPrescriptions()
     fun prescriptionsForPatient(patientId: Long): Flow<List<Prescription>> = database.prescriptionDao().getPrescriptionsForPatient(patientId)
     fun prescriptionsForTreatment(treatmentId: Long): Flow<List<Prescription>> = database.prescriptionDao().getPrescriptionsForTreatment(treatmentId)
-    suspend fun insertPrescription(prescription: Prescription): Long {
+    suspend fun insertPrescription(prescription: Prescription): Long = database.withTransaction {
+        val dao = database.prescriptionDao()
+        val existing = prescription.id.takeIf { it > 0 }?.let { dao.getById(it) }
         val enriched = prescription.copy(
             patientSyncId = patientSyncIdOf(prescription.patientId),
-            treatmentSyncId = treatmentSyncIdOf(prescription.treatmentId)
+            treatmentSyncId = treatmentSyncIdOf(prescription.treatmentId),
+            syncId = existing?.syncId ?: prescription.syncId,
+            date = existing?.date ?: prescription.date,
+            ownerId = existing?.ownerId ?: prescription.ownerId,
+            sentSms = prescription.sentSms || existing?.sentSms == true,
+            sentWhatsApp = prescription.sentWhatsApp || existing?.sentWhatsApp == true,
+            updatedAt = System.currentTimeMillis()
         )
-        return database.prescriptionDao().insertPrescription(enriched).also { enqueueSyncOp("prescriptions", enriched.syncId, "UPSERT") }
+        dao.insertPrescription(enriched).also { enqueueSyncOp("prescriptions", enriched.syncId, "UPSERT") }
     }
     suspend fun deletePrescription(prescription: Prescription) = database.prescriptionDao().deletePrescription(prescription).also { enqueueSyncOp("prescriptions", prescription.syncId, "DELETE") }
 

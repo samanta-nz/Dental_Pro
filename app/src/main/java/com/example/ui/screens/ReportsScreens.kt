@@ -90,7 +90,15 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
 
     val ctx2 = Context2(context, settings.clinicName, settings.doctorName, accent, currency, ::dateFmt, ::amountFmt, viewModel)
 
-    val reports = remember(patients, allTreatments, allPayments, vendors, labOrders, maintenanceList, clinicExpenses, allExpensePayments, personalTransactions, childrenExpenses, bankAccounts, appointments, allInstallments) {
+    val personProfiles by viewModel.personProfiles.collectAsStateWithLifecycle()
+    val personDocs = remember(childrenExpenses, personalTransactions, isPersian) {
+        buildPersonDocRows(childrenExpenses, personalTransactions, isPersian)
+    }
+    val profilesByName = personProfiles.associateBy { it.fullName }
+    val personRows = (personDocs.keys + profilesByName.keys).sorted().map { name ->
+        ReportGenerators.PersonBalanceRow(name, personSignedBalance(name, personDocs, profilesByName[name]))
+    }
+    val reports = remember(patients, allTreatments, allPayments, vendors, labOrders, maintenanceList, clinicExpenses, allExpensePayments, personalTransactions, childrenExpenses, bankAccounts, appointments, allInstallments, personRows) {
         listOf(
             ReportEntry("installments", if (isPersian) "سررسید و تاخیر اقساط" else "Installments & Due/Delay Notices", if (isPersian) "لیست تمام اقساط سیو شده + ارسال سررسید و تاخیر به بیمار" else "Saved installments list with SMS/WhatsApp reminders", Icons.Default.Schedule) { c ->
                 File(c.androidContext.cacheDir, "dummy")
@@ -116,7 +124,7 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
             ReportEntry("tax", if (isPersian) "خلاصه مالیاتی سالانه" else "Annual Tax Summary", if (isPersian) "جهت ارائه به حسابدار" else "For your accountant", Icons.Default.Gavel) { c ->
                 val byMonth = allPayments.filter { it.isEffectivelyPaid }.groupBy { c.dateFmt(it.date).take(7) }.mapValues { it.value.sumOf { p -> p.amount } }
                 val totalExpense = clinicExpenses.sumOf { it.amount } + maintenanceList.sumOf { it.cost }
-                ReportGenerators.taxSummaryReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "جاری" else "Current", byMonth.toList(), totalExpense, c.amountFmt)
+                ReportGenerators.taxSummaryReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", byMonth.toList(), totalExpense, c.amountFmt)
             },
             ReportEntry("bank", if (isPersian) "گزارش حساب‌های بانکی" else "Bank Accounts", if (isPersian) "موجودی هر حساب" else "Balance per account", Icons.Default.AccountBalance) { c ->
                 ReportGenerators.bankAccountsReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, bankAccounts, c.amountFmt)
@@ -127,7 +135,7 @@ fun ReportsCenterScreen(viewModel: DentalViewModel, isPersian: Boolean, onBack: 
             },
             // «هزینه‌های فرزندان» به «حساب اشخاص» تغییر نام یافت — به تفکیک هر شخص با ریز تراکنش‌ها
             ReportEntry("children", if (isPersian) "حساب اشخاص" else "Person Accounts", if (isPersian) "به تفکیک هر شخص (با ریز تراکنش‌ها)" else "Broken down per person (with details)", Icons.Default.People) { c ->
-                ReportGenerators.childrenExpenseReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", childrenExpenses, c.dateFmt, c.amountFmt)
+                ReportGenerators.personsBalancesReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", personRows, c.amountFmt)
             },
             ReportEntry("performance", if (isPersian) "عملکرد درمانی" else "Treatment Performance", if (isPersian) "پرتکرارترین خدمات" else "Most frequent services", Icons.Default.BarChart) { c ->
                 ReportGenerators.treatmentPerformanceReport(c.androidContext, c.clinicName, c.doctorName, c.accent, c.currency, if (isPersian) "کل دوره" else "All time", allTreatments, c.amountFmt)

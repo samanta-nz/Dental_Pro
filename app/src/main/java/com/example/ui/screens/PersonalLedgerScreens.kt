@@ -601,18 +601,16 @@ private fun AccountFilterDropdown(
 
 // ——— داده‌های جریات اشخاص (همان منطق واحدِ «حساب اشخاص») ———
 
-private data class PersonDocRow(val date: Long, val label: String, val amount: Long)
+internal data class PersonDocRow(val date: Long, val label: String, val amount: Long)
 
-private fun buildPersonDocRows(
+internal fun buildPersonDocRows(
     childrenExpenses: List<ChildrenExpense>,
     transactions: List<PersonalTransaction>,
     isPersian: Boolean
 ): Map<String, List<PersonDocRow>> {
     val map = LinkedHashMap<String, MutableList<PersonDocRow>>()
-    val seen = mutableSetOf<String>()
     fun put(person: String, r: PersonDocRow) {
-        val key = "${r.date}|${r.amount}|${r.label}"
-        if (seen.add(key)) map.getOrPut(person) { mutableListOf() }.add(r)
+        map.getOrPut(person) { mutableListOf() }.add(r)
     }
     childrenExpenses
         .filter { !it.isDeleted && it.childName.isNotBlank() }
@@ -631,7 +629,7 @@ private fun buildPersonDocRows(
 }
 
 /** ماندهٔ علامت‌دار شخص = مبلغ اولیه + جمع اسناد؛ منفی = بدهکار. */
-private fun personSignedBalance(
+internal fun personSignedBalance(
     name: String,
     records: Map<String, List<PersonDocRow>>,
     profile: PersonProfile?
