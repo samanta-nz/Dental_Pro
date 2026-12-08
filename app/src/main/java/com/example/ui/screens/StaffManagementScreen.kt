@@ -28,6 +28,12 @@ import androidx.compose.ui.unit.sp
 import android.net.Uri
 import com.example.data.StaffMember
 import com.example.ui.DentalViewModel
+import com.example.feature.auth.StaffModule
+import com.example.feature.auth.StaffAction
+import com.example.feature.auth.StaffAccessPolicy
+import com.example.feature.auth.UserRole
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.launch
 
 // ==========================================
 // STAFF MANAGEMENT — real per-person records (name, role, phone, photo) backed
@@ -47,6 +53,8 @@ fun StaffManagementScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var staffToEdit by remember { mutableStateOf<StaffMember?>(null) }
     var staffToDelete by remember { mutableStateOf<StaffMember?>(null) }
+    var staffPermissions by remember { mutableStateOf<StaffMember?>(null) }
+    staffPermissions?.let { StaffPermissionsDialog(viewModel, it, isPersian) { staffPermissions = null } }
 
     if (staffToDelete != null) {
         val target = staffToDelete!!
@@ -186,6 +194,7 @@ fun StaffManagementScreen(
                         onSetActiveAssistant = { viewModel.setActiveAssistant(staff) },
                         onClearActiveDoctor = { viewModel.clearActiveDoctor() },
                         onClearActiveAssistant = { viewModel.clearActiveAssistant() },
+                        onPermissions = { staffPermissions = staff },
                         onEdit = { staffToEdit = staff },
                         onDelete = { staffToDelete = staff }
                     )
@@ -205,6 +214,7 @@ private fun StaffMemberRow(
     onSetActiveAssistant: () -> Unit,
     onClearActiveDoctor: () -> Unit,
     onClearActiveAssistant: () -> Unit,
+    onPermissions: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -279,6 +289,9 @@ private fun StaffMemberRow(
                     }
                 }
 
+                IconButton(onClick = onPermissions) {
+                    Icon(Icons.Default.Security, contentDescription = if (isPersian) "دسترسی‌ها" else "Permissions")
+                }
                 IconButton(onClick = onEdit) {
                     Icon(Icons.Default.Edit, contentDescription = if (isPersian) "ویرایش" else "Edit")
                 }
@@ -477,5 +490,103 @@ private fun StaffEditDialog(
                 Text(if (isPersian) "انصراف" else "Cancel")
             }
         }
+    )
+}
+
+@Composable
+private fun StaffPermissionsDialog(viewModel: DentalViewModel, staff: StaffMember, fa: Boolean, onDismiss: () -> Unit) {
+    var policy by remember(staff.syncId) {
+        mutableStateOf(StaffAccessPolicy.decode(staff.accessPolicy, UserRole.fromCode(staff.role)))
+    }
+    var pin by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text(if (fa) "دسترسی‌های ${staff.fullName}" else "Permissions for ${staff.fullName}") },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = pin, onValueChange = { pin = it.take(12) },
+                    label = { Text(if (fa) "پین شخصی روی این دستگاه (اختیاری)" else "Personal PIN on this device (optional)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                )
+                Text(if (fa) "پین شخصی باید ۶ تا ۱۲ رقم باشد." else "Use 6 to 12 digits for a personal PIN.")
+                StaffModule.entries.forEach { module ->
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text(if (fa) module.titleFa else module.titleEn, fontWeight = FontWeight.Bold)
+                    StaffAction.entries.forEach { action ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = policy.permits(module, action),
+                                onCheckedChange = { policy = policy.with(module, action, it) },
+                                enabled = !saving
+                            )
+                            Text(if (fa) action.titleFa else action.titleEn)
+                        }
+                    }
+                }
+                if (error) Text(if (fa) "ذخیرهٔ دسترسی انجام نشد" else "Could not save permissions", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving && (pin.isBlank() || pin.length in 6..12 && pin.all(Char::isDigit)),
+                onClick = {
+                    saving = true
+                    error = false
+                    scope.launch {
+                        val success = viewModel.saveStaffPermissions(staff.syncId, policy) &&
+                            (pin.isBlank() || viewModel.configureStaffPin(staff, pin))
+                        saving = false
+                        if (success) onDismiss() else error = true
+                    }
+                }
+            ) { Text(if (fa) "ذخیره" else "Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(if (fa) "انصراف" else "Cancel") } }
+    )
+}
+
+@Composable
+fun StaffSessionButton(viewModel: DentalViewModel, isPersian: Boolean, onUnlocked: () -> Unit = {}) {
+    val staff by viewModel.allStaffMembers.collectAsStateWithLifecycle()
+    val eligible = staff.filter { !it.isDeleted && viewModel.hasStaffPin(it) }
+    var show by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<StaffMember?>(null) }
+    var pin by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    if (eligible.isNotEmpty()) {
+        TextButton(onClick = { show = true; failed = false; pin = ""; selected = null }) {
+            Text(if (isPersian) "ورود پرسنل" else "Staff sign-in")
+        }
+    }
+    if (show) AlertDialog(
+        onDismissRequest = { show = false },
+        title = { Text(if (isPersian) "ورود با پین شخصی" else "Sign in with personal PIN") },
+        text = {
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                eligible.forEach { person ->
+                    FilterChip(person.syncId == selected?.syncId, onClick = { selected = person }, label = { Text(person.fullName) })
+                }
+                OutlinedTextField(pin, { pin = it.take(12); failed = false },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    label = { Text(if (isPersian) "پین" else "PIN") }, isError = failed)
+                if (failed) Text(if (isPersian) "ورود تأیید نشد" else "Sign-in failed", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            Button(enabled = selected != null && pin.length in 6..12, onClick = {
+                if (selected?.let { viewModel.startStaffSession(it, pin) } == true) {
+                    show = false
+                    onUnlocked()
+                } else failed = true
+            }) { Text(if (isPersian) "ورود" else "Sign in") }
+        },
+        dismissButton = { TextButton(onClick = { show = false }) { Text(if (isPersian) "انصراف" else "Cancel") } }
     )
 }

@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import com.example.feature.auth.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -266,37 +267,33 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         }
     )
 
-    fun hasModuleAccess(moduleKey: String): Boolean {
-        val normalized = moduleKey.trim().lowercase(Locale.US)
-        val knownModule = normalized in setOf(
-            "dashboard", "patients", "appointments", "treatments", "clinical",
-            "billing", "payments", "invoices", "expenses", "labs", "lab",
-            "maintenance", "reports", "bank", "cheques", "settings", "vendors",
-            "vendor_invoices", "personal", "templates", "calendar", "backup"
-        )
-        if (!knownModule) return false // Unknown authorization keys must fail closed for every role.
+    private val actingStaff = MutableStateFlow<StaffMember?>(null)
+    val signedInStaff: StateFlow<StaffMember?> = actingStaff.asStateFlow()
 
-        val role = currentUserRole.value
-        if (role == com.example.feature.auth.UserRole.DOCTOR) return true
-        val p = assistantPermissions.value
-        return when (normalized) {
-            "dashboard" -> true
-            "patients" -> p.canAccessPatients
-            "appointments", "calendar" -> p.canAccessAppointments
-            "treatments", "clinical", "templates" -> p.canAccessTreatments
-            "billing", "payments", "invoices", "personal" -> p.canAccessFinancial
-            "expenses" -> p.canAccessExpenses
-            "labs", "lab" -> p.canAccessLabs
-            "maintenance" -> p.canAccessMaintenance
-            "reports" -> p.canAccessReports
-            "bank" -> p.canAccessBankAccounts
-            "cheques" -> p.canAccessCheques
-            "settings" -> p.canAccessSettings
-            "vendors", "vendor_invoices" -> p.canAccessFinancial
-            "backup" -> false // Backup/restore is intentionally doctor-only.
-            else -> false
+    private fun userPolicy(role: UserRole, staff: StaffMember?, legacy: RolePermissions): StaffAccessPolicy =
+        when {
+            staff?.isDeleted == true -> StaffAccessPolicy.none
+            staff != null -> StaffAccessPolicy.decode(staff.accessPolicy, UserRole.fromCode(staff.role))
+            role == UserRole.DOCTOR -> StaffAccessPolicy.fromDefaults(UserRole.defaultPermissionsFor(role))
+            else -> StaffAccessPolicy.fromDefaults(legacy)
         }
+
+    val effectivePermissions = combine(currentUserRole, actingStaff, assistantPermissions) { role, staff, legacy ->
+        userPolicy(role, staff, legacy).permissions()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, userPolicy(currentUserRole.value, null, assistantPermissions.value).permissions())
+
+    val canManageStaff: Boolean
+        get() = currentUserRole.value == UserRole.DOCTOR && actingStaff.value == null
+
+    fun canPerform(moduleKey: String, action: StaffAction): Boolean {
+        val key = moduleKey.trim().lowercase(Locale.US)
+        if (key == "dashboard") return action == StaffAction.VIEW
+        if (key == "staff_management" || key == "backup") return canManageStaff
+        val module = StaffModule.fromKey(key) ?: return false
+        return userPolicy(currentUserRole.value, actingStaff.value, assistantPermissions.value).permits(module, action)
     }
+
+    fun hasModuleAccess(moduleKey: String): Boolean = canPerform(moduleKey, StaffAction.VIEW)
 
     private fun authorizeDomain(
         moduleKey: String,
@@ -305,30 +302,72 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         doctorOnly: Boolean = false
     ): Boolean {
         val role = currentUserRole.value
-        val permissions = when (role) {
-            com.example.feature.auth.UserRole.DOCTOR -> com.example.feature.auth.UserRole.defaultPermissionsFor(role)
-            com.example.feature.auth.UserRole.ASSISTANT -> assistantPermissions.value
+        val staff = actingStaff.value
+        val required = when {
+            isDelete || action.startsWith("CANCEL") -> StaffAction.DELETE
+            action.startsWith("ADD") || action.startsWith("CREATE") || action.startsWith("REGISTER") ||
+                action.startsWith("SAVE_RX") || action == "PAY_INSTALLMENT" || action == "ADD_EXPENSE_PAYMENT" -> StaffAction.CREATE
+            action.startsWith("EXPORT") || action.startsWith("SHARE") -> StaffAction.EXPORT
+            else -> StaffAction.EDIT
         }
-        val allowed = hasModuleAccess(moduleKey) &&
-            (!isDelete || permissions.canDeleteRecords) &&
-            (!doctorOnly || role == com.example.feature.auth.UserRole.DOCTOR)
-        if (!allowed) {
+        val allowed = canPerform(moduleKey, required) &&
+            (!doctorOnly || (role == UserRole.DOCTOR && (moduleKey != "settings" || canManageStaff)))
+        if (!allowed || staff != null) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching {
-                    repository.recordAudit(
-                        AuditEvent(
-                            actorRole = role.code,
-                            action = action,
-                            entityType = moduleKey,
-                            result = "DENIED",
-                            details = "Authorization policy rejected the operation"
-                        )
-                    )
+                    repository.recordAudit(AuditEvent(
+                        actorRole = role.code,
+                        actorStaffSyncId = staff?.syncId.orEmpty(),
+                        action = action,
+                        entityType = moduleKey,
+                        result = if (allowed) "AUTHORIZED" else "DENIED"
+                    ))
                 }
             }
         }
         return allowed
     }
+
+    suspend fun saveStaffPermissions(staffId: String, policy: StaffAccessPolicy): Boolean {
+        if (!canManageStaff) return false
+        return try {
+            repository.inTransaction {
+                val staff = database.staffMemberDao().getBySyncId(staffId)?.takeIf { !it.isDeleted }
+                    ?: return@inTransaction false
+                updateStaffMember(staff.copy(accessPolicy = policy.encode(), updatedAt = System.currentTimeMillis()))
+                true
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { Log.e("DentalViewModel", "Saving staff permissions failed", e); false }
+    }
+
+    fun hasStaffPin(staff: StaffMember): Boolean =
+        SecureSecretStore.get(appContext, "staff_pin_${staff.syncId}")?.isNotBlank() == true
+
+    fun configureStaffPin(staff: StaffMember, pin: String): Boolean {
+        if (!canManageStaff || staff.isDeleted || !com.example.util.SmsNormalizer.toEnglishDigits(pin).matches(Regex("[0-9]{6,12}"))) return false
+        val salt = SecurityUtils.generateSalt()
+        val hash = SecurityUtils.hashPin(pin, salt)
+        return runCatching { SecureSecretStore.put(appContext, "staff_pin_${staff.syncId}", "$salt:$hash") }.isSuccess
+    }
+
+    fun startStaffSession(staff: StaffMember, pin: String): Boolean {
+        val current = allStaffMembers.value.firstOrNull { it.syncId == staff.syncId && !it.isDeleted } ?: return false
+        if (cloudStaffSession.value) return false
+        val throttle = "staff_pin_${current.syncId}"
+        if (System.currentTimeMillis() < prefs.getLong("${throttle}_blocked_until", 0L)) return false
+        val fields = SecureSecretStore.get(appContext, throttle)?.split(':', limit = 2) ?: return false
+        val authorized = fields.size == 2 && SecurityUtils.verifyPin(pin, fields[1], fields[0])
+        recordPinAttempt(throttle, authorized)
+        if (!authorized) return false
+        actingStaff.value = current
+        currentUserRole.value = UserRole.fromCode(current.role)
+        isAppUnlocked.value = true
+        resetNavigation()
+        return true
+    }
+
+    private val cloudStaffSession = MutableStateFlow(false)
 
     fun updateRolePermission(role: com.example.feature.auth.UserRole, permissionKey: String, isGranted: Boolean) {
         if (!authorizeDomain("settings", "UPDATE_ROLE_PERMISSION", doctorOnly = true)) return
@@ -355,21 +394,25 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun requestRoleSwitch(targetRole: com.example.feature.auth.UserRole, pin: String? = null): Boolean {
+        if (cloudStaffSession.value) return false
+        if (actingStaff.value != null && targetRole == UserRole.DOCTOR && !hasDoctorPinConfigured()) return false
         val current = currentUserRole.value
-        if (current == targetRole) return true
+        if (current == targetRole && actingStaff.value == null) return true
 
         if (hasPinConfigured(targetRole)) {
             if (pin == null || !verifyRolePin(targetRole, pin)) {
                 return false
             }
         }
+        actingStaff.value = null
         currentUserRole.value = targetRole
         prefs.edit().putString("current_user_role", targetRole.code).apply()
+        resetNavigation()
         return true
     }
 
     fun setUserRole(role: com.example.feature.auth.UserRole) {
-        if (!hasPinConfigured(role)) {
+        if (!cloudStaffSession.value && actingStaff.value == null && !hasPinConfigured(role)) {
             currentUserRole.value = role
             prefs.edit().putString("current_user_role", role.code).apply()
         }
@@ -605,6 +648,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun unlockAppWithPin(enteredPin: String, role: com.example.feature.auth.UserRole = com.example.feature.auth.UserRole.DOCTOR): Boolean {
+        if (cloudStaffSession.value) return false
         if (System.currentTimeMillis() < prefs.getLong("app_pin_blocked_until", 0L)) return false
         var hash = prefs.getString("pin_hash_${role.code}", "")?.ifBlank {
             if (role == com.example.feature.auth.UserRole.DOCTOR) pinHash.value else ""
@@ -639,7 +683,9 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         recordPinAttempt("app_pin", isMatch)
         if (isMatch) {
             upgradePinHashIfNeeded(enteredPin, hash, salt, role.code)
+            actingStaff.value = null
             currentUserRole.value = role
+            resetNavigation()
             prefs.edit().putString("current_user_role", role.code).apply()
             isAppUnlocked.value = true
         }
@@ -1563,7 +1609,14 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
 
     // Current Active Tab
-    val currentTab = MutableStateFlow("dashboard")
+    private val navigationChannel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.BUFFERED)
+    val navigationRequests = navigationChannel.receiveAsFlow()
+    private fun resetNavigation() {
+        navigationChannel.trySend("reset")
+    }
+    fun navigateTo(route: String) {
+        navigationChannel.trySend(route)
+    }
     // گزینه‌های پیشرفته تنظیمات — پیش‌فرض نمایان (منوی مخفی حذف شد؛ از داخل «تنظیمات مطب»
     // با یک کلید آشکار قابل مخفی‌سازی/نمایش است، دیگر نیازی به لمس ۲ثانیه‌ای چرخ‌دنده نیست)
     val advancedSettingsRevealed = MutableStateFlow(true)
@@ -5687,6 +5740,17 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     // پرسنل فعال: «یک پزشک فعال» و «یک دستیار فعال» — منبع واحد نام‌ها جدول staff_members است
     // (doctorName/staffNames قدیمی فقط برای سازگاریِ نمایشِ مقادیر قدیمی نگه داشته شده‌اند)
     // ————————————————————————————————————————————————
+    init {
+        viewModelScope.launch {
+            allStaffMembers.collect { list ->
+                val staff = actingStaff.value ?: return@collect
+                val current = list.firstOrNull { it.syncId == staff.syncId && !it.isDeleted }
+                actingStaff.value = current ?: staff.copy(isDeleted = true)
+                if (current != null) currentUserRole.value = UserRole.fromCode(current.role)
+            }
+        }
+    }
+
     val activeDoctor = combine(settings, allStaffMembers) { s, staff ->
         staff.firstOrNull { it.syncId == s.activeDoctorSyncId && !it.isDeleted }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)

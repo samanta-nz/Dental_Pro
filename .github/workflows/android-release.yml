@@ -9,6 +9,10 @@ on:
       - .github/workflows/android-release.yml
   workflow_dispatch:
     inputs:
+      build_only:
+        description: 'Build and retain a signed APK artifact for this ref'
+        type: boolean
+        default: false
       publish_supabase:
         description: 'Announce the already verified GitHub release to the in-app updater'
         type: boolean
@@ -27,7 +31,7 @@ concurrency:
 
 jobs:
   release:
-    if: (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && inputs.publish_supabase != true
+    if: (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.build_only == true)) && inputs.publish_supabase != true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -86,6 +90,7 @@ jobs:
             app/build/outputs/mapping/release/mapping.txt
           retention-days: 30
       - name: Publish GitHub Release
+        if: inputs.build_only != true
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.apk.outputs.tag }}

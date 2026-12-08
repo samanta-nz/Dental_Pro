@@ -88,6 +88,8 @@ fun LockScreen(
                 color = Color.Gray
             )
 
+            StaffSessionButton(viewModel, isPersian, onUnlocked)
+
             // Role selector — only shown when an assistant PIN actually exists;
             // otherwise everyone unlocking this device is the doctor and the
             // extra tap would be pure friction.

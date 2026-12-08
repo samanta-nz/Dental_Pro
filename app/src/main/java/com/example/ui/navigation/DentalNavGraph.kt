@@ -19,6 +19,11 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
+import androidx.navigation.navigation
+import androidx.navigation.NavDestination
+import androidx.navigation.NavDestination.Companion.hierarchy
+import android.net.Uri
+import com.example.ui.screens.PatientDetailRoute
 import com.example.ui.DentalViewModel
 import com.example.feature.auth.UserRole
 import com.example.ui.screens.AccessDeniedScreen
@@ -41,8 +46,9 @@ import com.example.ui.screens.VendorsScreen
 sealed class DentalRoute(val route: String) {
     object Dashboard : DentalRoute("dashboard")
     object Patients : DentalRoute("patients")
-    object PatientDetail : DentalRoute("patient/{patientId}") {
-        fun createRoute(patientId: Long) = "patient/$patientId"
+    object PatientDetail : DentalRoute("patient/{patientSyncId}?section={section}") {
+        fun createRoute(patientSyncId: String, section: String = "overview") =
+            "patient/${Uri.encode(patientSyncId)}?section=${Uri.encode(section)}"
     }
     object Appointments : DentalRoute("appointments")
     object More : DentalRoute("more")
@@ -64,11 +70,33 @@ sealed class DentalRoute(val route: String) {
 }
 
 private const val URI_SCHEME = "dental://app"
+internal val moduleRoutes = setOf("vendors", "labs", "maintenance", "expenses", "personal", "drug_templates",
+    "templates", "bank", "cheques", "reports", "staff_management", "settings", "exclusive_settings", "account")
+
 
 private fun NavHostController.backToMore() {
-    if (!popBackStack(DentalRoute.More.route, inclusive = false)) {
-        navigateToTab(DentalRoute.More.route)
+    if (!popBackStack()) navigateToTab(DentalRoute.Dashboard.route)
+}
+
+private const val PATIENTS_GRAPH = "patient_workspace"
+private const val APPOINTMENTS_GRAPH = "appointment_workspace"
+private const val MORE_GRAPH = "modules_workspace"
+
+fun NavDestination?.primaryRoute(): String? = this?.hierarchy?.firstNotNullOfOrNull {
+    when (it.route) {
+        PATIENTS_GRAPH -> DentalRoute.Patients.route
+        APPOINTMENTS_GRAPH -> DentalRoute.Appointments.route
+        MORE_GRAPH -> DentalRoute.More.route
+        DentalRoute.Dashboard.route -> DentalRoute.Dashboard.route
+        else -> null
     }
+}
+
+private fun graphRoute(root: String) = when (root) {
+    DentalRoute.Patients.route -> PATIENTS_GRAPH
+    DentalRoute.Appointments.route -> APPOINTMENTS_GRAPH
+    DentalRoute.More.route -> MORE_GRAPH
+    else -> root
 }
 
 @Composable
@@ -78,31 +106,20 @@ fun DentalNavGraph(
     modifier: Modifier = Modifier
 ) {
     val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
-    val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
     val userRole by viewModel.currentUserRole.collectAsStateWithLifecycle()
+    val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
 
-    // Sync ViewModel's currentTab changes to NavController
-    LaunchedEffect(currentTab) {
-        val currentDestination = navController.currentBackStackEntry?.destination?.route
-        if (currentDestination != currentTab) {
-            when (currentTab) {
-                "dashboard" -> navController.navigateToTab(DentalRoute.Dashboard.route)
-                "patients" -> navController.navigateToTab(DentalRoute.Patients.route)
-                "appointments" -> navController.navigateToTab(DentalRoute.Appointments.route)
-                "more" -> navController.navigateToTab(DentalRoute.More.route)
-                "vendors" -> navController.navigate(DentalRoute.Vendors.route) { launchSingleTop = true }
-                "labs" -> navController.navigate(DentalRoute.Labs.route) { launchSingleTop = true }
-                "maintenance" -> navController.navigate(DentalRoute.Maintenance.route) { launchSingleTop = true }
-                "expenses" -> navController.navigate(DentalRoute.Expenses.route) { launchSingleTop = true }
-                "personal" -> navController.navigate(DentalRoute.Personal.route) { launchSingleTop = true }
-                "drug_templates" -> navController.navigate(DentalRoute.DrugTemplates.route) { launchSingleTop = true }
-                "templates" -> navController.navigate(DentalRoute.Templates.route) { launchSingleTop = true }
-                "bank" -> navController.navigate(DentalRoute.Bank.route) { launchSingleTop = true }
-                "cheques" -> navController.navigate(DentalRoute.Cheques.route) { launchSingleTop = true }
-                "reports" -> navController.navigate(DentalRoute.Reports.route) { launchSingleTop = true }
-                "staff_management" -> navController.navigate(DentalRoute.StaffManagement.route) { launchSingleTop = true }
-                "settings" -> navController.navigate(DentalRoute.Settings.route) { launchSingleTop = true }
-                "exclusive_settings" -> navController.navigate(DentalRoute.ExclusiveSettings.route) { launchSingleTop = true }
+    LaunchedEffect(navController) {
+        viewModel.navigationRequests.collect { route ->
+            if (route == "reset") {
+                navController.navigate(DentalRoute.Dashboard.route) {
+                    popUpTo(navController.graph.id) { inclusive = false }
+                    launchSingleTop = true
+                }
+            } else if (route in setOf("dashboard", "patients", "appointments", "more")) {
+                if (navController.currentDestination?.primaryRoute() != route) navController.navigateToTab(route)
+            } else if (route in moduleRoutes || route.startsWith("patient/") || route.startsWith("appointment/")) {
+                navController.navigate(route) { launchSingleTop = true }
             }
         }
     }
@@ -122,8 +139,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/dashboard" },
             )
         ) {
-            viewModel.currentTab.value = "dashboard"
-            viewModel.selectedPatientId.value = null
             
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             if (!settings.onboardingCompleted) {
@@ -133,18 +148,18 @@ fun DentalNavGraph(
                     }
                 }
             } else {
-                AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
+                DashboardScreen(viewModel)
             }
         }
 
+        navigation(startDestination = DentalRoute.Patients.route, route = PATIENTS_GRAPH) {
         composable(
             route = DentalRoute.Patients.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/patients" },
             )
         ) {
-            viewModel.currentTab.value = "patients"
-            if (viewModel.hasModuleAccess("patients")) {
+            if (access.canAccessPatients) {
                 PatientsScreen(viewModel)
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -153,30 +168,32 @@ fun DentalNavGraph(
 
         composable(
             route = DentalRoute.PatientDetail.route,
-            arguments = listOf(navArgument("patientId") { type = NavType.LongType }),
-            deepLinks = listOf(
-                navDeepLink { uriPattern = "$URI_SCHEME/patient/{patientId}" },
+            arguments = listOf(
+                navArgument("patientSyncId") { type = NavType.StringType },
+                navArgument("section") { type = NavType.StringType; defaultValue = "overview" },
             )
-        ) { backStackEntry ->
-            val pId = backStackEntry.arguments?.getLong("patientId") ?: -1L
-            if (pId > 0) {
-                viewModel.selectedPatientId.value = pId
-            }
-            if (viewModel.hasModuleAccess("patients")) {
-                PatientsScreen(viewModel = viewModel)
+        ) { entry ->
+            if (access.canAccessPatients) {
+                PatientDetailRoute(
+                    viewModel,
+                    entry.arguments?.getString("patientSyncId").orEmpty(),
+                    entry.arguments?.getString("section").orEmpty(),
+                    onBack = { navController.backToMore() }
+                )
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
             }
         }
+        }
 
+        navigation(startDestination = DentalRoute.Appointments.route, route = APPOINTMENTS_GRAPH) {
         composable(
             route = DentalRoute.Appointments.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/appointments" },
             )
         ) {
-            viewModel.currentTab.value = "appointments"
-            if (viewModel.hasModuleAccess("appointments")) {
+            if (access.canAccessAppointments) {
                 AppointmentsScreen(viewModel)
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -184,12 +201,22 @@ fun DentalNavGraph(
         }
 
         composable(
+            route = "appointment/{appointmentSyncId}",
+            arguments = listOf(navArgument("appointmentSyncId") { type = NavType.StringType })
+        ) { entry ->
+            if (access.canAccessAppointments) {
+                AppointmentsScreen(viewModel, openAppointmentSyncId = entry.arguments?.getString("appointmentSyncId"))
+            } else AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
+        }
+        }
+
+        navigation(startDestination = DentalRoute.More.route, route = MORE_GRAPH) {
+        composable(
             route = DentalRoute.More.route,
             deepLinks = listOf(
                 navDeepLink { uriPattern = "$URI_SCHEME/more" },
             )
         ) {
-            viewModel.currentTab.value = "more"
             MoreModulesGridScreen(viewModel)
         }
 
@@ -199,7 +226,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/vendors" },
             )
         ) {
-            viewModel.currentTab.value = "vendors"
             if (viewModel.hasModuleAccess("vendors")) {
                 VendorsScreen(viewModel)
             } else {
@@ -213,7 +239,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/labs" },
             )
         ) {
-            viewModel.currentTab.value = "labs"
             if (viewModel.hasModuleAccess("labs")) {
                 LabsScreen(viewModel)
             } else {
@@ -227,7 +252,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/maintenance" },
             )
         ) {
-            viewModel.currentTab.value = "maintenance"
             if (viewModel.hasModuleAccess("maintenance")) {
                 MaintenanceScreen(viewModel)
             } else {
@@ -241,7 +265,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/expenses" },
             )
         ) {
-            viewModel.currentTab.value = "expenses"
             if (viewModel.hasModuleAccess("expenses")) {
                 ExpensesScreen(viewModel)
             } else {
@@ -255,7 +278,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/personal" },
             )
         ) {
-            viewModel.currentTab.value = "personal"
             if (viewModel.hasModuleAccess("personal")) {
                 PersonalScreen(viewModel)
             } else {
@@ -270,7 +292,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/drug_templates" },
             )
         ) {
-            viewModel.currentTab.value = "drug_templates"
             if (viewModel.hasModuleAccess("templates")) {
                 androidx.activity.compose.BackHandler { navController.backToMore() }
                 com.example.ui.screens.DrugTemplatesEditorScreen(viewModel = viewModel)
@@ -285,8 +306,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/templates" },
             )
         ) {
-            viewModel.currentTab.value = "templates"
-            if (viewModel.hasModuleAccess("settings")) {
+            if (access.canAccessSettings) {
                 TemplatesManagerScreen(viewModel, isPersian) {
                     navController.backToMore()
                 }
@@ -301,7 +321,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/bank" },
             )
         ) {
-            viewModel.currentTab.value = "bank"
             if (viewModel.hasModuleAccess("bank")) {
                 BankAccountsManagerScreen(viewModel, isPersian) {
                     navController.backToMore()
@@ -317,7 +336,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/cheques" },
             )
         ) {
-            viewModel.currentTab.value = "cheques"
             if (viewModel.hasModuleAccess("cheques")) {
                 ChequesManagerScreen(viewModel, isPersian) {
                     navController.backToMore()
@@ -333,7 +351,6 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/reports" },
             )
         ) {
-            viewModel.currentTab.value = "reports"
             if (viewModel.hasModuleAccess("reports")) {
                 ReportsCenterScreen(viewModel, isPersian) {
                     navController.backToMore()
@@ -349,8 +366,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/settings" },
             )
         ) {
-            viewModel.currentTab.value = "settings"
-            if (viewModel.hasModuleAccess("settings")) {
+            if (access.canAccessSettings) {
                 ClinicSettingsScreen(
                     viewModel = viewModel,
                     isPersian = isPersian,
@@ -367,8 +383,7 @@ fun DentalNavGraph(
             enterTransition = { fadeIn(animationSpec = tween(300)) },
             exitTransition = { fadeOut(animationSpec = tween(300)) }
         ) {
-            viewModel.currentTab.value = "exclusive_settings"
-            if (viewModel.hasModuleAccess("settings")) {
+            if (access.canAccessSettings) {
                 com.example.ui.screens.ExclusiveSettingsScreen(
                     viewModel = viewModel,
                     isPersian = isPersian,
@@ -385,8 +400,7 @@ fun DentalNavGraph(
                 navDeepLink { uriPattern = "$URI_SCHEME/staff_management" },
             )
         ) {
-            viewModel.currentTab.value = "staff_management"
-            if (viewModel.hasModuleAccess("settings")) {
+            if (viewModel.canManageStaff) {
                 StaffManagementScreen(viewModel, isPersian) { navController.backToMore() }
             } else {
                 AccessDeniedScreen(userRole, isPersian = isPersian, onBack = { navController.backToMore() })
@@ -397,22 +411,24 @@ fun DentalNavGraph(
             com.example.ui.screens.AccountScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
-                onLogout = { navController.navigate(DentalRoute.Dashboard.route) { popUpTo(0) } }
+                onLogout = { navController.navigate(DentalRoute.Dashboard.route) { popUpTo(navController.graph.id) { inclusive = false } } }
             )
+        }
+
         }
 
         composable(route = DentalRoute.Onboarding.route) {
             com.example.ui.screens.OnboardingScreen(
                 viewModel = viewModel,
-                onComplete = { navController.navigate(DentalRoute.Dashboard.route) { popUpTo(0) } }
+                onComplete = { navController.navigate(DentalRoute.Dashboard.route) { popUpTo(navController.graph.id) { inclusive = false } } }
             )
         }
     }
 }
 
 /** Bottom-nav / sibling-module switch: one instance per route, state saved and restored. */
-private fun NavHostController.navigateToTab(route: String) {
-    navigate(route) {
+fun NavHostController.navigateToTab(route: String) {
+    navigate(graphRoute(route)) {
         popUpTo(graph.findStartDestination().id) {
             saveState = true
         }

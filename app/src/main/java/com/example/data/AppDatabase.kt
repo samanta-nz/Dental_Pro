@@ -858,7 +858,7 @@ interface UnregisteredBankSmsDao {
         PendingSyncOp::class,
         UnregisteredBankSms::class
     ],
-    version = 17, // = AppDatabase.DB_VERSION (باید هم‌مقدار بماند)
+    version = 18, // = AppDatabase.DB_VERSION (باید هم‌مقدار بماند)
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -1096,17 +1096,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_17_18 = object : androidx.room.migration.Migration(17, 18) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                for ((table, column) in listOf(
+                    "staff_members" to "accessPolicy", "staff_members" to "accountUserId",
+                    "audit_events" to "actorStaffSyncId", "appointments" to "plannedTreatmentSyncIds",
+                    "appointments" to "doctorSyncId", "payments" to "installmentSyncId", "party_accounts" to "staffSyncId"
+                )) db.execSQL("ALTER TABLE $table ADD COLUMN $column TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE payments ADD COLUMN settledAt INTEGER")
+                db.execSQL("ALTER TABLE clinic_expenses ADD COLUMN dueDate INTEGER")
+                db.execSQL("ALTER TABLE clinic_settings ADD COLUMN openingMinute INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE clinic_settings ADD COLUMN closingMinute INTEGER NOT NULL DEFAULT 1440")
+            }
+        }
+
         /** فهرستِ واحد و مرتبِ همهٔ مهاجرت‌ها — تنها منبعِ داده‌شده به Room. */
         val ALL_MIGRATIONS: Array<androidx.room.migration.Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
             MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
             MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
-            MIGRATION_15_16, MIGRATION_16_17
+            MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18
         )
 
         const val SCHEMA_VERSION = 1
         /** نسخهٔ فعلیِ طرحِ Room — باید با مقدارِ @Database(version=...) هم‌مقدار بماند. */
-        const val DB_VERSION = 17
+        const val DB_VERSION = 18
         private const val DATABASE_NAME = "dental_pro_database"
 
         @Volatile

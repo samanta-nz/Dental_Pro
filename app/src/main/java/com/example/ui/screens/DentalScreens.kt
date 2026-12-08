@@ -60,7 +60,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -92,6 +91,12 @@ import com.example.R
 import com.example.data.*
 import com.example.reports.*
 import com.example.ui.DentalViewModel
+import com.example.feature.auth.allowsModule
+import com.example.ui.navigation.DentalRoute
+import com.example.ui.navigation.primaryRoute
+import com.example.ui.navigation.navigateToTab
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import com.example.ui.theme.*
 import java.util.Locale
@@ -109,6 +114,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 
 fun getPatientFormattedName(name: String, gender: String, isPersian: Boolean = true): String {
     val cleanName = name.trim()
@@ -139,9 +145,23 @@ fun MainDentalScreen(
 ) {
     val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
     val drugTemplates by viewModel.drugTemplates.collectAsStateWithLifecycle(initialValue = emptyList())
-    val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
     val currentViewingImage by viewModel.currentViewingImage.collectAsStateWithLifecycle()
     val navController = androidx.navigation.compose.rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentTab = backStack?.destination.primaryRoute()
+    val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
+    val wideNavigation = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val tabs = listOf(
+        Triple("dashboard", viewModel.label("dashboard"), Icons.Default.Dashboard),
+        Triple("patients", viewModel.label("patients"), Icons.Default.ContactPage),
+        Triple("appointments", viewModel.label("appointments"), Icons.Default.CalendarToday),
+        Triple("more", if (isPersian) "بیشتر" else "More", Icons.Default.Menu)
+    ).filter { (route, _, _) -> when (route) {
+        "patients" -> access.canAccessPatients
+        "appointments" -> access.canAccessAppointments
+        else -> true
+    } }
     
     var smsFromQueue by remember(bankSmsQueueId) { mutableStateOf<BankSmsTxnInfo?>(null) }
     LaunchedEffect(bankSmsQueueId) {
@@ -273,8 +293,8 @@ fun MainDentalScreen(
         ClinicAccountDialog(
             viewModel = viewModel,
             onNavigateToAccount = { navController.navigate("account") },
-            onNavigateToSettings = { viewModel.currentTab.value = "settings" },
-            onNavigateToExclusiveSettings = { viewModel.currentTab.value = "exclusive_settings" },
+            onNavigateToSettings = { viewModel.navigateTo("settings") },
+            onNavigateToExclusiveSettings = { viewModel.navigateTo("exclusive_settings") },
             onDismiss = { showClinicAccountDialog = false }
         )
     }
@@ -286,6 +306,13 @@ fun MainDentalScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
+                    navigationIcon = {
+                        if (backStack?.destination?.route != currentTab && backStack?.destination?.route != "onboarding") {
+                            IconButton(onClick = { backDispatcher?.onBackPressed() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, if (isPersian) "بازگشت" else "Back")
+                            }
+                        }
+                    },
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -336,6 +363,7 @@ fun MainDentalScreen(
                             )
                         }
 
+                        StaffSessionButton(viewModel, isPersian)
                         val activeRole by viewModel.currentUserRole.collectAsStateWithLifecycle()
                         var roleMenuExpanded by remember { mutableStateOf(false) }
                         var showDoctorAuthDialog by remember { mutableStateOf(false) }
@@ -434,8 +462,8 @@ fun MainDentalScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .combinedClickable(
-                                    onClick = { viewModel.currentTab.value = "settings" },
-                                    onLongClick = { viewModel.currentTab.value = "exclusive_settings" }
+                                    onClick = { viewModel.navigateTo("settings") },
+                                    onLongClick = { viewModel.navigateTo("exclusive_settings") }
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -452,70 +480,43 @@ fun MainDentalScreen(
                 )
             },
             bottomBar = {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 6.dp
-                ) {
-                    val dashboardLabel = viewModel.label("dashboard")
-                    val patientsLabel = viewModel.label("patients")
-                    val appointmentsLabel = viewModel.label("appointments")
-                    val moreLabel = if (isPersian) "بخش‌های دیگر" else "More Modules"
-
-                    NavigationBarItem(
-                        selected = currentTab == "dashboard",
-                        onClick = { viewModel.currentTab.value = "dashboard" },
-                        icon = { Icon(Icons.Default.Dashboard, contentDescription = dashboardLabel) },
-                        label = { Text(dashboardLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                    )
-                    if (viewModel.hasModuleAccess("patients")) {
-                        NavigationBarItem(
-                            selected = currentTab == "patients",
-                            onClick = {
-                                viewModel.selectedPatientId.value = null
-                                viewModel.currentTab.value = "patients"
-                            },
-                            icon = { Icon(Icons.Default.ContactPage, contentDescription = patientsLabel) },
-                            label = { Text(patientsLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                        )
+                if (!wideNavigation && backStack?.destination?.route != "onboarding") {
+                    NavigationBar {
+                        tabs.forEach { (route, title, icon) ->
+                            NavigationBarItem(
+                                selected = currentTab == route,
+                                onClick = { if (currentTab != route) navController.navigateToTab(route) },
+                                icon = { Icon(icon, contentDescription = null) },
+                                label = { Text(title, maxLines = 1) }
+                            )
+                        }
                     }
-                    if (viewModel.hasModuleAccess("appointments")) {
-                        NavigationBarItem(
-                            selected = currentTab == "appointments",
-                            onClick = { viewModel.currentTab.value = "appointments" },
-                            icon = { Icon(Icons.Default.CalendarToday, contentDescription = appointmentsLabel) },
-                            label = { Text(appointmentsLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                        )
-                    }
-                    NavigationBarItem(
-                        selected = currentTab in listOf("vendors", "labs", "maintenance", "expenses", "personal", "more", "templates", "bank", "settings", "exclusive_settings", "financial", "cheques", "reports"),
-                        onClick = { viewModel.currentTab.value = "more" },
-                        icon = { Icon(Icons.Default.Menu, contentDescription = moreLabel) },
-                        label = { Text(moreLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                    )
                 }
             }
         ) { paddingValues ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .background(MaterialTheme.colorScheme.background)
-            ) {
-                com.example.ui.navigation.DentalNavGraph(
-                    navController = navController,
-                    viewModel = viewModel
-                )
+            Row(Modifier.fillMaxSize().padding(paddingValues)) {
+                if (wideNavigation && backStack?.destination?.route != "onboarding") {
+                    NavigationRail {
+                        tabs.forEach { (route, title, icon) ->
+                            NavigationRailItem(
+                                selected = currentTab == route,
+                                onClick = { if (currentTab != route) navController.navigateToTab(route) },
+                                icon = { Icon(icon, contentDescription = null) },
+                                label = { Text(title, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+                com.example.ui.navigation.DentalNavGraph(navController, viewModel, Modifier.weight(1f))
             }
         }
     }
 }
 
-// ==========================================
-// 1. DASHBOARD SCREEN
-// ==========================================
+
 @Composable
 fun DashboardScreen(viewModel: DentalViewModel) {
-    val activeRole by viewModel.currentUserRole.collectAsStateWithLifecycle()
+    val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
     val patients by viewModel.patients.collectAsStateWithLifecycle()
     val allTreatments by viewModel.allTreatments.collectAsStateWithLifecycle()
     val appointments by viewModel.appointments.collectAsStateWithLifecycle()
@@ -567,7 +568,7 @@ fun DashboardScreen(viewModel: DentalViewModel) {
 
     val todayAppointmentsCount = remember(appointments) {
         val now = System.currentTimeMillis()
-        appointments.count { com.example.util.PersianCalendarHelper.isSameDay(it.date, now) }
+        appointments.count { !it.isDeleted && !it.isArchived && it.status != "CANCELED" && com.example.util.PersianCalendarHelper.isSameDay(it.date, now) }
     }
 
     // Quick Patient Add Form State
@@ -781,7 +782,7 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                             // «کل دریافتی مطب» و «موجودی کل بانک‌ها» هرکدام کل پهنای سطر را
                             // می‌گیرند (زیر هم)، تا مبلغ و واحد کنارِ هم و کامل در یک خط جا شوند
                             // و دیگر بریده/چندخطی نشوند.
-                            StatCard(
+                            if (access.canAccessFinancial) StatCard(
                                 title = viewModel.label("clinic_income"),
                                 value = "${formatAmount(clinicIncome)} $currency",
                                 icon = Icons.Default.AttachMoney,
@@ -791,10 +792,10 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                             )
                             // موجودی بانک‌ها: به‌صورت پیش‌فرض ماسک (نقطه‌چین) نمایش داده
                             // می‌شود؛ آیکون چشم برای آشکارسازی فقط برای «پزشک» دیده می‌شود.
-                            val isDoctorRole = activeRole == com.example.feature.auth.UserRole.DOCTOR
+                            val isDoctorRole = access.canAccessBankAccounts
                             var bankBalanceVisible by remember(isDoctorRole) { mutableStateOf(false) }
                             val showBalance = isDoctorRole && bankBalanceVisible
-                            StatCard(
+                            if (access.canAccessBankAccounts) StatCard(
                                 title = viewModel.label("personal_balance"),
                                 value = if (showBalance) "${formatAmount(totalBankBalance)} $currency" else "••••••••",
                                 icon = Icons.Default.AccountBalance,
@@ -815,7 +816,7 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                                     }
                                 }) else null
                             )
-                            if (unclearedCheques > 0) {
+                            if (access.canAccessCheques && unclearedCheques > 0) {
                                 StatCard(
                                     title = viewModel.label("uncleared_cheques"),
                                     value = "${formatAmount(unclearedCheques)} $currency",
@@ -829,7 +830,7 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                     }
                 }
 
-                "CHARTS" -> if (dashboardSectionEnabled("CHARTS")) {
+                "CHARTS" -> if (access.canAccessFinancial && access.canAccessExpenses && dashboardSectionEnabled("CHARTS")) {
                     item {
                         ClinicFinancialGradientChart(
                             revenue = clinicIncome,
@@ -868,7 +869,7 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                             QuickActionButton(
                                 label = viewModel.label("quick_appointment"),
                                 icon = Icons.Default.AddAlarm,
-                                onClick = { viewModel.currentTab.value = "appointments" },
+                                onClick = { viewModel.navigateTo("appointments") },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -890,13 +891,13 @@ fun DashboardScreen(viewModel: DentalViewModel) {
                             QuickActionButton(
                                 label = if (isPersian) "مدیریت چک‌ها" else "Cheques",
                                 icon = Icons.Default.ConfirmationNumber,
-                                onClick = { viewModel.currentTab.value = "cheques" },
+                                onClick = { viewModel.navigateTo("cheques") },
                                 modifier = Modifier.weight(1f)
                             )
                             QuickActionButton(
                                 label = if (isPersian) "ثبت سفارش پروتز" else "Lab Order",
                                 icon = Icons.Default.Science,
-                                onClick = { viewModel.currentTab.value = "labs" },
+                                onClick = { viewModel.navigateTo("labs") },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1033,19 +1034,16 @@ fun PatientsScreen(viewModel: DentalViewModel) {
     val patients by viewModel.patients.collectAsStateWithLifecycle()
     val allTreatments by viewModel.allTreatments.collectAsStateWithLifecycle()
     val allPayments by viewModel.allPayments.collectAsStateWithLifecycle()
-    val selectedPatientId by viewModel.selectedPatientId.collectAsStateWithLifecycle()
-    val selectedPatient by viewModel.selectedPatient.collectAsStateWithLifecycle()
-    val treatments by viewModel.selectedPatientTreatments.collectAsStateWithLifecycle()
-    val payments by viewModel.selectedPatientPayments.collectAsStateWithLifecycle()
+    val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
 
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var patientToDelete by remember { mutableStateOf<Patient?>(null) }
     val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
     val drugTemplates by viewModel.drugTemplates.collectAsStateWithLifecycle(initialValue = emptyList())
     val archivedPatients by viewModel.archivedPatients.collectAsStateWithLifecycle()
     // بایگانی: false = لیست فعال (بایگانی‌نشده)؛ true = لیست آرشیو
-    var showArchived by remember { mutableStateOf(false) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     var patientToArchive by remember { mutableStateOf<Patient?>(null) }
     var patientToUnarchive by remember { mutableStateOf<Patient?>(null) }
 
@@ -1116,17 +1114,7 @@ fun PatientsScreen(viewModel: DentalViewModel) {
         }
     }
 
-    if (selectedPatientId != null && selectedPatient != null) {
-        androidx.activity.compose.BackHandler { viewModel.selectedPatientId.value = null }
-        // Patient Detailed Medical & Billing View (Interactive split layout)
-        PatientDetailsView(
-            patient = selectedPatient!!,
-            treatments = treatments,
-            payments = payments,
-            viewModel = viewModel,
-            onBack = { viewModel.selectedPatientId.value = null }
-        )
-    } else {
+    run {
         // List of Patients Screen
         Column(
             modifier = Modifier
@@ -1250,7 +1238,7 @@ fun PatientsScreen(viewModel: DentalViewModel) {
                             patient = patient,
                             isPersian = isPersian,
                             onClick = {
-                                viewModel.selectedPatientId.value = patient.id
+                                viewModel.navigateTo(DentalRoute.PatientDetail.createRoute(patient.syncId))
                             },
                             onDelete = {
                                 patientToDelete = patient
@@ -2133,20 +2121,53 @@ private fun PrescriptionApprovalDialog(
 }
 
 @Composable
+fun PatientDetailRoute(viewModel: DentalViewModel, patientSyncId: String, section: String, onBack: () -> Unit) {
+    val patients by viewModel.patients.collectAsStateWithLifecycle()
+    val archived by viewModel.archivedPatients.collectAsStateWithLifecycle()
+    val allTreatments by viewModel.allTreatments.collectAsStateWithLifecycle()
+    val allPayments by viewModel.allPayments.collectAsStateWithLifecycle()
+    val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
+    val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
+    val patient = (patients + archived).firstOrNull { !it.isDeleted && it.syncId == patientSyncId }
+    if (patient == null) {
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+            Text(if (isPersian) "پرونده در این دستگاه در دسترس نیست" else "Patient record is unavailable on this device")
+            TextButton(onClick = onBack) { Text(if (isPersian) "بازگشت" else "Back") }
+        }
+    } else {
+        key(patient.syncId) {
+            PatientDetailsView(
+                patient, allTreatments.filter { it.patientId == patient.id && !it.isDeleted },
+                if (access.canAccessFinancial) allPayments.filter { it.patientId == patient.id && !it.isDeleted } else emptyList(),
+                viewModel, onBack, section
+            )
+        }
+    }
+}
+
+@Composable
 fun PatientDetailsView(
     patient: Patient,
     treatments: List<Treatment>,
     payments: List<Payment>,
     viewModel: DentalViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    initialSection: String = "overview"
 ) {
+    val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
     val currency = viewModel.label("currency")
     val totalCost = treatments.sumOf { it.netCost }
     val totalPaid = payments.postedTotal()
     val netBalance = totalCost - totalPaid
     val allStaffMembersForDetails by viewModel.allStaffMembers.collectAsStateWithLifecycle()
 
-    var currentSubTab by remember { mutableStateOf("treatments") } // treatments, payments, installments, documents
+    var currentSubTab by rememberSaveable(patient.syncId, initialSection) {
+        mutableStateOf(if (initialSection == "payments" && access.canAccessFinancial) "payments" else "treatments")
+    }
+    LaunchedEffect(access, currentSubTab) {
+        if (!access.canAccessFinancial && currentSubTab in setOf("payments", "installments")) currentSubTab = "treatments"
+        if (!access.canAccessTreatments && currentSubTab in setOf("treatments", "prescriptions")) currentSubTab = "documents"
+    }
     var showTreatmentForm by remember { mutableStateOf(false) }
     var showPaymentForm by remember { mutableStateOf(false) }
     var showAddInstallmentDialog by remember { mutableStateOf(false) }
@@ -2160,7 +2181,21 @@ fun PatientDetailsView(
     var chequeToTransfer by remember { mutableStateOf<Payment?>(null) }
     var editingRx by remember { mutableStateOf<Prescription?>(null) }
 
-    // پرداخت قسط با انتخاب روش دریافت — تا تراکنش قسط در لیست‌های بانکی/نقدی/پوز دیده شود
+    var discardDraft by rememberSaveable { mutableStateOf(false) }
+    val hasDraft = showTreatmentForm || showPaymentForm || paymentToEdit != null
+    val requestBack: () -> Unit = { if (hasDraft) discardDraft = true else onBack() }
+    androidx.activity.compose.BackHandler(onBack = requestBack)
+    if (discardDraft) {
+        val fa by viewModel.isPersian.collectAsStateWithLifecycle()
+        AlertDialog(
+            onDismissRequest = { discardDraft = false },
+            title = { Text(if (fa) "خروج از فرم ذخیره‌نشده؟" else "Discard unsaved changes?") },
+            confirmButton = { TextButton(onClick = onBack) { Text(if (fa) "خروج" else "Discard") } },
+            dismissButton = { TextButton(onClick = { discardDraft = false }) { Text(if (fa) "ادامهٔ ویرایش" else "Keep editing") } }
+        )
+    }
+
+    // پرداخت قسط با انتخاب روش دریافت
     val isPersianForInstallment by viewModel.isPersian.collectAsStateWithLifecycle()
     if (installmentToPay != null) {
         PayInstallmentDialog(
@@ -2887,6 +2922,7 @@ fun PatientDetailsView(
         }
 
         // Financial Health Card
+        if (access.canAccessFinancial) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -2960,12 +2996,14 @@ fun PatientDetailsView(
             isPersian = isPersian
         )
 
+        }
+
         // Segmented Tabs: Treatment / Payments / Installments / Documents
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Button(
+            if (access.canAccessTreatments) Button(
                 onClick = { currentSubTab = "treatments" },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (currentSubTab == "treatments") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -2976,7 +3014,7 @@ fun PatientDetailsView(
             ) {
                 Text(viewModel.label("treatments_tab"), fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
-            Button(
+            if (access.canAccessFinancial) Button(
                 onClick = { currentSubTab = "payments" },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (currentSubTab == "payments") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -2987,7 +3025,7 @@ fun PatientDetailsView(
             ) {
                 Text(viewModel.label("payments_tab"), fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
-            Button(
+            if (access.canAccessFinancial) Button(
                 onClick = { currentSubTab = "installments" },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (currentSubTab == "installments") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -3009,7 +3047,7 @@ fun PatientDetailsView(
             ) {
                 Text(if (isPersian) "مدارک و امضا" else "Docs & Sign", fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
-            Button(
+            if (access.canAccessTreatments) Button(
                 onClick = { currentSubTab = "prescriptions" },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (currentSubTab == "prescriptions") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -5285,7 +5323,7 @@ fun JalaliDatePickerDialog(
 }
 
 @Composable
-fun AppointmentsScreen(viewModel: DentalViewModel) {
+fun AppointmentsScreen(viewModel: DentalViewModel, openAppointmentSyncId: String? = null) {
     val appointments by viewModel.appointments.collectAsStateWithLifecycle()
     val patients by viewModel.patients.collectAsStateWithLifecycle()
     val allTreatments by viewModel.allTreatments.collectAsStateWithLifecycle()
@@ -5294,10 +5332,19 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
     var apptToComplete by remember { mutableStateOf<Appointment?>(null) }
     var sessionAppointment by remember { mutableStateOf<Appointment?>(null) }
     var apptToDelete by remember { mutableStateOf<Appointment?>(null) }
+    var handledAppointment by rememberSaveable(openAppointmentSyncId) { mutableStateOf(false) }
+    LaunchedEffect(openAppointmentSyncId, appointments) {
+        if (!handledAppointment && openAppointmentSyncId != null) {
+            appointments.firstOrNull { it.syncId == openAppointmentSyncId && !it.isDeleted }?.let {
+                sessionAppointment = it
+                handledAppointment = true
+            }
+        }
+    }
 
-    var searchQuery by remember { mutableStateOf("") }
-    var archiveFilter by remember { mutableStateOf("TODAY") } // TODAY, UPCOMING, INCOMPLETE_SESSIONS, CANCELED, ARCHIVED_COMPLETED
-    var selectedUnitFilter by remember { mutableStateOf("ALL") } // ALL, UNIT_1, UNIT_2, HYGIENE
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var archiveFilter by rememberSaveable { mutableStateOf("TODAY") } // TODAY, UPCOMING, INCOMPLETE_SESSIONS, CANCELED, ARCHIVED_COMPLETED
+    var selectedUnitFilter by rememberSaveable { mutableStateOf("ALL") } // ALL, UNIT_1, UNIT_2, HYGIENE
     var dischargeApprovalAppt by remember { mutableStateOf<Pair<Appointment, String>?>(null) }
     var pendingRxForAppt by remember { mutableStateOf<PendingRxPopup?>(null) }
     var showHolidayConfirmQuestionDialog by remember { mutableStateOf<Pair<String, Long>?>(null) }
@@ -6484,8 +6531,10 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
                             viewModel.archiveAppointment(currentAppt)
                             
                             // Navigation
-                            viewModel.selectedPatientId.value = currentAppt.patientId
-                            viewModel.currentTab.value = "patients"
+                            val patient = patients.firstOrNull { it.id == currentAppt.patientId }
+                            if (patient != null && viewModel.hasModuleAccess("billing")) {
+                                viewModel.navigateTo(DentalRoute.PatientDetail.createRoute(patient.syncId, "payments"))
+                            }
                             
                             apptToComplete = null
                         },
@@ -7573,127 +7622,36 @@ fun AppointmentsScreen(viewModel: DentalViewModel) {
 // ==========================================
 @Composable
 fun MoreModulesGridScreen(viewModel: DentalViewModel) {
-    val isPersian = viewModel.isPersian.collectAsStateWithLifecycle().value
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    val isPersian by viewModel.isPersian.collectAsStateWithLifecycle()
+    val access by viewModel.effectivePermissions.collectAsStateWithLifecycle()
+    val modules = listOf(
+        Triple("expenses", viewModel.label("expenses"), Icons.Default.ReceiptLong),
+        Triple("personal", viewModel.label("personal"), Icons.Default.AccountBalanceWallet),
+        Triple("cheques", if (isPersian) "چک‌های صیادی" else "Cheques", Icons.Default.ConfirmationNumber),
+        Triple("bank", if (isPersian) "حساب‌های بانکی" else "Bank accounts", Icons.Default.CreditCard),
+        Triple("reports", if (isPersian) "گزارش‌ها و اسناد" else "Reports", Icons.Default.Description),
+        Triple("vendors", viewModel.label("vendors"), Icons.Default.MedicalServices),
+        Triple("labs", viewModel.label("labs"), Icons.Default.Science),
+        Triple("maintenance", viewModel.label("maintenance"), Icons.Default.Handyman),
+        Triple("settings", if (isPersian) "تنظیمات مطب" else "Clinic settings", Icons.Default.AdminPanelSettings),
+        Triple("staff_management", if (isPersian) "پرسنل و دسترسی‌ها" else "Staff and permissions", Icons.Default.Badge),
+        Triple("drug_templates", if (isPersian) "قالب‌های دارویی" else "Prescription templates", Icons.Default.Medication)
+    ).filter { (route, _, _) -> when (route) {
+        "staff_management" -> viewModel.canManageStaff
+        "drug_templates" -> access.canAccessTreatments
+        else -> access.allowsModule(route)
+    } }
+    androidx.compose.foundation.lazy.LazyColumn(
+        Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Text(
-                text = if (isPersian) "پنل‌های تخصصی و حسابداری مطب" else "Specialized Modules & General Ledgers",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                MoreSectionTitle(
-                    if (isPersian) "مالی و حسابداری" else "Finance & Accounting"
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModuleMenuCard(
-                        title = viewModel.label("expenses"),
-                        desc = if (isPersian) "قبوض، اجاره مطب، حقوق پرسنل" else "Clinic bills, salaries & utilities",
-                        icon = Icons.Default.ReceiptLong,
-                        onClick = { viewModel.currentTab.value = "expenses" },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ModuleMenuCard(
-                        title = viewModel.label("personal"),
-                        desc = if (isPersian) "حساب‌ها و برداشت‌های شخصی پزشک" else "Private bookkeeping & drawers ledger",
-                        icon = Icons.Default.AccountBalanceWallet,
-                        onClick = { viewModel.currentTab.value = "personal" },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModuleMenuCard(
-                        title = if (isPersian) "مدیریت چک‌های صیادی" else "Sayad Cheques Ledger",
-                        desc = if (isPersian) "اسکن صیاد، پاس، برگشتی، انتقال چک" else "Scan, clear, bounce & endorse cheques",
-                        icon = Icons.Default.ConfirmationNumber,
-                        onClick = { viewModel.currentTab.value = "cheques" },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ModuleMenuCard(
-                        title = if (isPersian) "حساب‌ها و کارت‌ها" else "Bank Accounts",
-                        desc = if (isPersian) "مدیریت موجودی حساب‌های بانکی" else "Manage bank balances",
-                        icon = Icons.Default.CreditCard,
-                        onClick = { viewModel.currentTab.value = "bank" },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModuleMenuCard(
-                        title = if (isPersian) "گزارش‌ها و اسناد" else "Reports & Documents",
-                        desc = if (isPersian) "چاپ فاکتور، صورت‌حساب و گزارش‌های مالی PDF" else "Print invoices, statements & financial PDFs",
-                        icon = Icons.Default.Description,
-                        onClick = { viewModel.currentTab.value = "reports" },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                MoreSectionTitle(
-                    if (isPersian) "هزینه‌های مطب" else "Clinic Expenses"
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModuleMenuCard(
-                        title = viewModel.label("vendors"),
-                        desc = if (isPersian) "تدارکات و خرید اقلام مصرفی" else "Suppliers & supplies orders",
-                        // آیکون فروشندگان لوازم دندانپزشکی — نه سبد خرید عمومی
-                        icon = Icons.Default.MedicalServices,
-                        onClick = { viewModel.currentTab.value = "vendors" },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ModuleMenuCard(
-                        title = viewModel.label("labs"),
-                        desc = if (isPersian) "ساخت روکش و پروتزهای دندانی" else "Prosthetics, crowns & dentures",
-                        // آیکون لابراتوار پروتز — آچار (Build) بی‌ربط بود
-                        icon = Icons.Default.Science,
-                        onClick = { viewModel.currentTab.value = "labs" },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModuleMenuCard(
-                        title = viewModel.label("maintenance"),
-                        desc = if (isPersian) "تعمیر اتوکلاو، توربین و یونیت" else "Repairs & dental chair maintenance",
-                        icon = Icons.Default.Handyman,
-                        onClick = { viewModel.currentTab.value = "maintenance" },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                MoreSectionTitle(
-                    if (isPersian) "تنظیمات" else "Settings"
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModuleMenuCard(
-                        title = if (isPersian) "شخصی‌سازی مطب" else "Clinic Branding",
-                        desc = if (isPersian) "نام کلینیک، پزشک و چیدمان داشبورد" else "Branding, staff list & dashboard layout",
-                        icon = Icons.Default.AdminPanelSettings,
-                        onClick = { viewModel.currentTab.value = "settings" },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ModuleMenuCard(
-                        title = if (isPersian) "پرسنل مطب" else "Staff Management",
-                        desc = if (isPersian) "افزودن، ویرایش و حذف پزشک و دستیاران" else "Add, edit & remove doctors and assistants",
-                        icon = Icons.Default.Badge,
-                        onClick = { viewModel.currentTab.value = "staff_management" },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (viewModel.hasModuleAccess("templates")) {
-                    ModuleMenuCard(
-                        title = if (isPersian) "قالب‌های دارویی" else "Prescription templates",
-                        desc = if (isPersian) "مدیریت قالب‌های نسخه" else "Manage prescription templates",
-                        icon = Icons.Default.Medication,
-                        onClick = { viewModel.currentTab.value = "drug_templates" },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+        modules.chunked(2).forEach { rowModules ->
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    rowModules.forEach { (route, title, icon) ->
+                        ModuleMenuCard(title, "", icon, { viewModel.navigateTo(route) }, Modifier.weight(1f))
+                    }
+                    if (rowModules.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }

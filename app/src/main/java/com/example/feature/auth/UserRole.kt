@@ -101,3 +101,86 @@ enum class UserRole(val code: String, val titleFa: String, val titleEn: String) 
         }
     }
 }
+
+enum class StaffAction(val titleFa: String, val titleEn: String) {
+    VIEW("مشاهده", "View"),
+    CREATE("ثبت", "Create"),
+    EDIT("ویرایش", "Edit"),
+    DELETE("حذف یا لغو", "Delete or cancel"),
+    EXPORT("خروجی", "Export")
+}
+
+enum class StaffModule(val key: String, val titleFa: String, val titleEn: String) {
+    PATIENTS("patients", "بیماران", "Patients"),
+    APPOINTMENTS("appointments", "نوبت‌ها", "Appointments"),
+    TREATMENTS("treatments", "درمان و نسخه", "Treatment and prescriptions"),
+    FINANCIAL("financial", "حساب بیماران", "Patient accounts"),
+    EXPENSES("expenses", "هزینه‌ها", "Expenses"),
+    LABS("labs", "لابراتوار", "Labs"),
+    MAINTENANCE("maintenance", "تعمیرات", "Maintenance"),
+    REPORTS("reports", "گزارش‌ها", "Reports"),
+    BANK("bank", "بانک و صندوق", "Bank and cash"),
+    CHEQUES("cheques", "چک‌ها", "Cheques"),
+    SETTINGS("settings", "تنظیمات", "Settings");
+
+    val bit: Int get() = 1 shl ordinal
+
+    companion object {
+        fun fromKey(key: String) = when (key) {
+            "clinical", "templates", "drug_templates" -> TREATMENTS
+            "calendar" -> APPOINTMENTS
+            "billing", "payments", "invoices", "personal", "vendors", "vendor_invoices" -> FINANCIAL
+            "lab" -> LABS
+            "exclusive_settings" -> SETTINGS
+            else -> entries.firstOrNull { it.key == key }
+        }
+        val mask: Int get() = entries.fold(0) { result, module -> result or module.bit }
+    }
+}
+
+fun RolePermissions.allowsModule(key: String): Boolean =
+    key == "dashboard" || StaffModule.fromKey(key)?.let { toBitMask() and it.bit != 0 } == true
+
+data class StaffAccessPolicy(private val actionMasks: List<Int>) {
+    fun permits(module: StaffModule, action: StaffAction): Boolean =
+        actionMasks[StaffAction.VIEW.ordinal] and module.bit != 0 &&
+            actionMasks[action.ordinal] and module.bit != 0
+
+    fun with(module: StaffModule, action: StaffAction, enabled: Boolean): StaffAccessPolicy {
+        val masks = actionMasks.toMutableList()
+        val bit = module.bit
+        if (enabled) {
+            masks[StaffAction.VIEW.ordinal] = masks[StaffAction.VIEW.ordinal] or bit
+            masks[action.ordinal] = masks[action.ordinal] or bit
+        } else if (action == StaffAction.VIEW) {
+            return StaffAccessPolicy(masks.map { it and bit.inv() })
+        } else {
+            masks[action.ordinal] = masks[action.ordinal] and bit.inv()
+        }
+        return StaffAccessPolicy(masks)
+    }
+
+    fun permissions(): RolePermissions = RolePermissions.fromBitMask(
+        actionMasks[StaffAction.VIEW.ordinal] or
+            (if (actionMasks[StaffAction.DELETE.ordinal] != 0) 1 shl 11 else 0)
+    )
+
+    fun encode(): String = actionMasks.joinToString(",")
+
+    companion object {
+        val none = StaffAccessPolicy(List(StaffAction.entries.size) { 0 })
+
+        fun fromDefaults(permissions: RolePermissions): StaffAccessPolicy {
+            val view = permissions.toBitMask() and StaffModule.mask
+            return StaffAccessPolicy(listOf(view, view, view, if (permissions.canDeleteRecords) view else 0, view))
+        }
+
+        fun decode(value: String, role: UserRole): StaffAccessPolicy {
+            if (value.isBlank()) return fromDefaults(UserRole.defaultPermissionsFor(role))
+            val parts = value.split(",").map { it.toIntOrNull() }
+            if (parts.size != StaffAction.entries.size || parts.any { it == null || it !in 0..StaffModule.mask }) return none
+            val masks = parts.filterNotNull()
+            return StaffAccessPolicy(masks.map { it and masks.first() })
+        }
+    }
+}

@@ -3909,7 +3909,7 @@ Row(
                             Spacer(Modifier.height(8.dp))
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(onClick = { viewModel.currentTab.value = "templates" }, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(onClick = { viewModel.navigateTo("templates") }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Default.SettingsSuggest, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (isPersian) "الگوهای آماده درمان" else "Treatment Templates", fontSize = 11.sp)
@@ -3925,7 +3925,7 @@ Row(
                                 Text(if (isPersian) "سرفصل‌های شخصی" else "Personal Sub-Accounts", fontSize = 11.sp)
                             }
                             if (advancedSettingsRevealed) {
-                                OutlinedButton(onClick = { viewModel.currentTab.value = "drug_templates" }, modifier = Modifier.weight(1f)) {
+                                OutlinedButton(onClick = { viewModel.navigateTo("drug_templates") }, modifier = Modifier.weight(1f)) {
                                     Icon(Icons.Default.MedicalServices, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(if (isPersian) "فایل‌های دارویی" else "Drug Templates", fontSize = 11.sp)
@@ -7544,7 +7544,7 @@ fun SessionDetailsDialog(
                                     onClick = {
                                         showNonCalendarHolidayWarning = null
                                         showNextSessionDialog = false
-                                        viewModel.currentTab.value = "appointments"
+                                        viewModel.navigateTo("appointments")
                                     }
                                 ) {
                                     Text(if (isPersian) "انتقال به صفحه تقویم و نوبت‌ها" else "Go to Calendar Screen", fontWeight = FontWeight.Bold)
@@ -8886,7 +8886,7 @@ fun DrugTemplatesEditorScreen(viewModel: DentalViewModel) {
             TopAppBar(
                 title = { Text(if (isPersian) "مدیریت فایل‌های دارویی" else "Drug Templates", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = { viewModel.currentTab.value = "more" }) {
+                    IconButton(onClick = { viewModel.navigateTo("more") }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                     }
                 }

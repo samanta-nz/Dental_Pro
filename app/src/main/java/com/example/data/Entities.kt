@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Index
@@ -137,6 +138,8 @@ data class Payment(
     val bankTransferConfirmed: Boolean = false,   // انتقال بانکی تأیید شد (برای چکِ انتقال‌یافته)
     val assistantIds: String = "", // Comma-separated StaffMember.syncId of assistant(s) who handled this payment (syncId, not local id, so this stays valid across devices)
     val notes: String? = null, // یادداشت تکمیلی — مثلاً مبلغ‌به‌حروف/کدملی استخراج‌شده توسط AI از روی عکس چک
+    @ColumnInfo(defaultValue = "''") val installmentSyncId: String = "",
+    val settledAt: Long? = null,
     val ownerId: String = "", // auth.uid سوپابیس مالکِ این رکورد — برای ایزوله‌سازی کامل داده‌های هر مطب/حساب از حساب‌های دیگر
     val syncId: String = java.util.UUID.randomUUID().toString(),
     val updatedAt: Long = System.currentTimeMillis(),
@@ -160,6 +163,8 @@ data class Appointment(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val patientId: Long,
     val patientSyncId: String = "",
+    @ColumnInfo(defaultValue = "''") val plannedTreatmentSyncIds: String = "",
+    @ColumnInfo(defaultValue = "''") val doctorSyncId: String = "",
     val patientName: String,
     val date: Long, // timestamp
     val treatmentType: String,
@@ -262,6 +267,7 @@ data class ClinicExpense(
     val description: String = "",
     val date: Long = System.currentTimeMillis(),
     @androidx.room.ColumnInfo(name = "invoicePhotoBase64") val invoicePhotoFileId: String? = null,
+    val dueDate: Long? = null,
     val paymentMethod: String = "CARD_TRANSFER",
     val subAccountName: String = "",
     val chequeNumber: String? = null,
@@ -379,6 +385,7 @@ data class PartyAccount(
     val notes: String = "",
     // شمارندهٔ فاکتورِ این طرف‌حساب — برای تولید invoiceNumber پشت‌سرهمِ per-party.
     val invoiceSeq: Long = 0,
+    @ColumnInfo(defaultValue = "''") val staffSyncId: String = "",
     val ownerId: String = "",
     val syncId: String = java.util.UUID.randomUUID().toString(),
     val updatedAt: Long = System.currentTimeMillis(),
@@ -835,6 +842,8 @@ data class ClinicSettings(
     val postOpTemplate: String = "{clinic}\nتوصیه های ترخیص و مراقبتی\nمراجع عزیز: {patient}\n{instructions}",
     val prescriptionTemplate: String = "{clinic}\nنسخه دارویی\nمراجع عزیز: {patient}\nدرمان: {treatment}\n{prescription}\n\nاین نسخه توسط پزشک تایید شده است.",
     val endoAnatomyOverrides: String = "",
+    @ColumnInfo(defaultValue = "0") val openingMinute: Int = 0,
+    @ColumnInfo(defaultValue = "1440") val closingMinute: Int = 1440,
     val workingDays: String = "0,1,2,3,4,5",
     val logoFileId: String? = null,
     val assistantPermissionsMask: Int = -1,
@@ -997,6 +1006,7 @@ data class FinancialLedgerEntry(
 )
 data class AuditEvent(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(defaultValue = "''") val actorStaffSyncId: String = "",
     val actorRole: String,
     val action: String,
     val entityType: String = "",
@@ -1032,6 +1042,8 @@ data class StaffMember(
     val role: String = "ASSISTANT", // DOCTOR, ASSISTANT
     val phone: String = "",
     val photoFileId: String? = null,
+    @ColumnInfo(defaultValue = "''") val accessPolicy: String = "",
+    @ColumnInfo(defaultValue = "''") val accountUserId: String = "",
     val ownerId: String = "", // auth.uid سوپابیس مالکِ این رکورد — برای ایزوله‌سازی کامل داده‌های هر مطب/حساب از حساب‌های دیگر
     val syncId: String = java.util.UUID.randomUUID().toString(),
     val updatedAt: Long = System.currentTimeMillis(),
