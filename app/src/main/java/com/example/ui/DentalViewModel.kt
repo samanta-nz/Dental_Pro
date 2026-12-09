@@ -2906,15 +2906,17 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
             if (!file.isFile || !file.canRead() || file.length() == 0L) return@launch
             isMediaUploading.value = true
             try {
-                val patientSyncId = patients.value.find { it.id == patientId }?.syncId ?: ""
+                val patientSyncId = database.patientDao().getPatientById(patientId)?.syncId ?: return@launch
                 if (consent != null && (
                     consent.patientSyncId != patientSyncId ||
                         consent.signatureSha256 != com.example.util.StorageCategory.contentHash(file)
                     )
                 ) return@launch
-                val uploadedFileId = uploadLocalFileOrNull(localFilePath, com.example.util.StorageCategory.PATIENTS)
-                repository.insertPatientDocument(
-                    PatientDocument(
+                val uploadedFileId = if (consent == null) {
+                    uploadLocalFileOrNull(localFilePath, com.example.util.StorageCategory.PATIENTS)
+                } else null
+                repository.inTransaction {
+                    insertPatientDocument(PatientDocument(
                         patientId = patientId,
                         patientSyncId = patientSyncId,
                         uri = localFilePath,
@@ -2926,15 +2928,19 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                         title = consent?.title ?: title,
                         notes = consent?.encode() ?: notes,
                         syncId = consent?.documentId ?: java.util.UUID.randomUUID().toString()
-                    )
-                )
+                    ))
+                }
                 if (uploadedFileId != null) {
                     // آپلود تایید شد؛ فایل موقتِ پیش از آپلود را از دیسک پاک می‌کنیم.
                     com.example.ui.screens.deleteLocalStagingFileQuietly(localFilePath)
+                }
+                if (uploadedFileId != null || consent != null) {
                     try {
                         syncEngine.pushPending()
-                    } catch (e: Exception) {
-                        // Metadata sync will retry later; the file itself is already uploaded
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The stored document and pending sync operation remain available for retry.
                     }
                 }
             } finally {

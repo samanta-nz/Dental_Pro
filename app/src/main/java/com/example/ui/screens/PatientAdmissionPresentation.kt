@@ -3,7 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -67,6 +67,7 @@ internal fun AdmissionSignaturePreview(signatureFileId: String?, isPersian: Bool
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                var state by remember(signatureFileId) { mutableStateOf(MediaLoadState.LOADING) }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = Color.White,
@@ -76,10 +77,22 @@ internal fun AdmissionSignaturePreview(signatureFileId: String?, isPersian: Bool
                         SmartImage(
                             fileId = signatureFileId,
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
+                            contentScale = ContentScale.Fit,
+                            contentDescription = if (isPersian) "امضای پذیرش" else "Admission signature",
+                            onMediaState = { state = it }
                         )
                     }
                 }
+                Text(
+                    text = when (state) {
+                        MediaLoadState.LOADING -> if (isPersian) "در حال بارگیری امضا…" else "Loading signature…"
+                        MediaLoadState.LOCAL -> if (isPersian) "ذخیره روی دستگاه؛ در انتظار همگام‌سازی" else "Saved on this device; waiting to sync"
+                        MediaLoadState.SYNCED -> if (isPersian) "امضا همگام شده است" else "Signature synced"
+                        MediaLoadState.UNAVAILABLE -> if (isPersian) "بازیابی امضا ممکن نشد" else "Could not load the signature"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

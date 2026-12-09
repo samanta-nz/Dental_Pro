@@ -1692,7 +1692,7 @@ fun ClinicalDocumentsTab(
     }
     patientDocs.firstOrNull { it.id == selectedConsentId && it.docType == SignedConsentArchive.DOCUMENT_TYPE }?.let { doc ->
         val archive = SignedConsentArchive.decode(doc.notes)
-        val fileId = doc.fileId ?: doc.uri
+        val fileId = (doc.fileId ?: doc.uri).orEmpty()
         if (archive != null && archive.documentId == doc.syncId && archive.patientSyncId == patient.syncId) {
             fun formatMoment(at: Long): String =
                 "${viewModel.formatDate(at)} · ${java.time.Instant.ofEpochMilli(at)}"

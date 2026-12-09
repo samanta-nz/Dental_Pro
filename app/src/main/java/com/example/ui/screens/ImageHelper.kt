@@ -128,19 +128,25 @@ fun base64ToBitmap(base64Str: String): Bitmap? {
  *    never accepted here and never trusted directly — on a second device that path simply
  *    would not exist, which is exactly the bug this fixes.
  */
+enum class MediaLoadState { LOADING, LOCAL, SYNCED, UNAVAILABLE }
+
 @Composable
 fun SmartImage(
     fileId: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    pendingBase64: String? = null
+    pendingBase64: String? = null,
+    contentDescription: String = "Photo",
+    onMediaState: ((MediaLoadState) -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val cacheKey = pendingBase64 ?: fileId
     var bitmap by remember(cacheKey) { mutableStateOf<Bitmap?>(null) }
+    val reportMediaState by rememberUpdatedState(onMediaState)
 
     LaunchedEffect(cacheKey) {
         bitmap = null
+        reportMediaState?.invoke(MediaLoadState.LOADING)
         when {
             !pendingBase64.isNullOrBlank() -> {
                 bitmap = base64ToBitmap(pendingBase64)
@@ -186,18 +192,25 @@ fun SmartImage(
                         if (file != null && file.exists() && file.length() > 0) {
                             bitmap = BitmapFactory.decodeFile(file.absolutePath)
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The caller can present a localized unavailable state.
                     }
                 }
             }
         }
+        reportMediaState?.invoke(when {
+            bitmap == null -> MediaLoadState.UNAVAILABLE
+            !pendingBase64.isNullOrBlank() || fileId?.let { File(it).isAbsolute } == true -> MediaLoadState.LOCAL
+            else -> MediaLoadState.SYNCED
+        })
     }
 
     if (bitmap != null) {
         Image(
             bitmap = bitmap!!.asImageBitmap(),
-            contentDescription = "Photo",
+            contentDescription = contentDescription,
             modifier = modifier,
             contentScale = contentScale
         )

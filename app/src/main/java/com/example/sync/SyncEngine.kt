@@ -194,6 +194,13 @@ class SyncEngine(
                             if (record.fileId.isNullOrBlank() && !record.uri.isNullOrBlank() && record.uri.startsWith("/")) {
                                 val file = java.io.File(record.uri)
                                 if (file.exists()) {
+                                    if (record.docType == com.example.data.SignedConsentArchive.DOCUMENT_TYPE) {
+                                        val archive = com.example.data.SignedConsentArchive.decode(record.notes)
+                                        check(archive != null && archive.documentId == record.syncId &&
+                                            archive.patientSyncId == record.patientSyncId &&
+                                            archive.signatureSha256 == com.example.util.StorageCategory.contentHash(file)
+                                        ) { "Signed consent signature could not be verified" }
+                                    }
                                     val uploadedId = uploadFile(file, Supabase.BUCKET_PATIENT_MEDIA, com.example.util.StorageCategory.PATIENTS)
                                     if (uploadedId != null) {
                                         toUpload = toUpload.copy(fileId = uploadedId, localCachePath = file.absolutePath)
