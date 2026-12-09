@@ -1,5 +1,6 @@
 -- Stable links, consistent posted amounts, and bank balances derived from source movements.
 -- Opening baselines preserve each existing bank balance. Raw source records are retained.
+alter table public.expense_payments add column if not exists cheque_status text not null default 'PENDING';
 alter table public.payments add column if not exists transfer_expense_payment_sync_id text not null default '';
 alter table public.payments add column if not exists transfer_expense_sync_id text not null default '';
 alter table public.payments add column if not exists transfer_transaction_sync_id text not null default '';

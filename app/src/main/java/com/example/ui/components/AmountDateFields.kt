@@ -107,7 +107,7 @@ fun AmountInputField(
                 val digits = amountDigitsOf(incoming)
                 onValueChange(if (digits.isNotEmpty()) groupAmountDigits(digits) else incoming)
             },
-            label = { Text(label) },
+            label = { SingleLineText(label) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = enabled,
@@ -119,7 +119,7 @@ fun AmountInputField(
             },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             trailingIcon = {
-                Text(
+                SingleLineText(
                     text = currency,
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.primary,
@@ -166,7 +166,7 @@ fun JalaliDateField(
         OutlinedTextField(
             value = formatDate(timestamp),
             onValueChange = { },
-            label = { Text(label) },
+            label = { SingleLineText(label) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = enabled,

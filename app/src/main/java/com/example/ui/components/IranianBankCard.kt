@@ -24,8 +24,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -34,7 +36,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,58 +48,35 @@ import com.example.util.IranianBankHelper
 import com.example.util.IranianBankInfo
 
 /**
- * متن با «افکت برجسته» (Emboss) مثل حکاکیِ روی کارت واقعی: یک سایهٔ تیره کمی
- * پایین-راست و یک های‌لایتِ روشن کمی بالا-چپِ متن اصلی رسم می‌شود، پس حروف
- * انگار از سطح کارت بیرون زده‌اند.
+ * The card lettering scales to its available width while preserving each identifier in full.
  */
 @Composable
 private fun EmbossedText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = Color.White,
-    fontSize: androidx.compose.ui.unit.TextUnit = 16.sp,
+    fontSize: TextUnit = 16.sp,
     fontWeight: FontWeight = FontWeight.Bold,
     fontFamily: FontFamily? = null,
-    letterSpacing: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
     textAlign: TextAlign = TextAlign.Unspecified,
-    maxLines: Int = 1
+    textDirection: TextDirection = TextDirection.Content
 ) {
-    Box(modifier = modifier) {
-        val base = TextStyle(
-            fontSize = fontSize,
-            fontWeight = fontWeight,
+    SingleLineText(
+        text = text,
+        modifier = modifier,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        scrollIfNeeded = true,
+        style = TextStyle(
             fontFamily = fontFamily,
             letterSpacing = letterSpacing,
-            textAlign = textAlign
+            textAlign = textAlign,
+            textDirection = textDirection,
+            shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(1.5f, 1.5f), blurRadius = 1f)
         )
-        // سایهٔ تیره (پایین-راست)
-        Text(
-            text = text,
-            style = base.copy(color = Color.Black.copy(alpha = 0.55f)),
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .matchParentSize()
-                .offset(x = 1.2.dp, y = 1.2.dp)
-        )
-        // های‌لایت روشن (بالا-چپ)
-        Text(
-            text = text,
-            style = base.copy(color = Color.White.copy(alpha = 0.45f)),
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .matchParentSize()
-                .offset(x = (-1).dp, y = (-1).dp)
-        )
-        // متن اصلی
-        Text(
-            text = text,
-            style = base.copy(color = color),
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+    )
 }
 
 /**
@@ -178,6 +158,7 @@ fun IranianBankCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 170.dp)
                 .aspectRatio(1.585f) // نسبت استاندارد کارت بانکی واقعی
                 .shadow(10.dp, RoundedCornerShape(18.dp))
                 .clip(RoundedCornerShape(18.dp))
@@ -209,10 +190,11 @@ fun IranianBankCard(
                 // ——— سطر بالا: لوگوی بانک (با مکث طولانی) + نام بانک ... نشان NFC ———
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -302,7 +284,7 @@ fun IranianBankCard(
                             }
                         }
 
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             EmbossedText(
                                 text = displayBankName,
                                 color = Color.White,
@@ -310,12 +292,13 @@ fun IranianBankCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontFamily = AppFonts.titleFamily()
                             )
-                            Text(
+                            SingleLineText(
                                 text = displayBankEn,
                                 fontSize = 10.sp,
                                 color = accentGold,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = AppFonts.numberFamily()
+                                style = TextStyle(fontFamily = AppFonts.numberFamily(), textDirection = TextDirection.Ltr),
+                                scrollIfNeeded = true
                             )
                         }
                     }
@@ -383,8 +366,9 @@ fun IranianBankCard(
                             fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             fontFamily = AppFonts.numberFamily(),
-                            letterSpacing = 2.sp,
-                            textAlign = TextAlign.Center
+                            letterSpacing = 0.5.sp,
+                            textAlign = TextAlign.Center,
+                            textDirection = TextDirection.Ltr
                         )
                     }
                 }
@@ -422,11 +406,11 @@ fun IranianBankCard(
                     if (expText.isNotBlank()) {
                         Column(horizontalAlignment = Alignment.End) {
                             Text(text = "انقضا", fontSize = 9.sp, color = Color.White.copy(alpha = 0.7f))
-                            Text(
+                            SingleLineText(
                                 text = expText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = AppFonts.numberFamily(),
+                                style = TextStyle(fontFamily = AppFonts.numberFamily(), textDirection = TextDirection.Ltr),
                                 color = Color.White
                             )
                         }
@@ -439,7 +423,7 @@ fun IranianBankCard(
         if (onShowTransactions != null || account.accountNumber.isNotBlank()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (onShowTransactions != null) {
@@ -450,18 +434,20 @@ fun IranianBankCard(
                     ) {
                         Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("گردش حساب", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        SingleLineText("گردش حساب", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Spacer(Modifier.width(1.dp))
                 }
                 if (account.accountNumber.isNotBlank()) {
-                    Text(
-                        text = "حساب: ${account.accountNumber}",
+                    SingleLineText(
+                        text = "حساب: \u2066${account.accountNumber}\u2069",
+                        modifier = Modifier.weight(1f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        fontFamily = AppFonts.textFamily(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = TextStyle(fontFamily = AppFonts.textFamily()),
+                        scrollIfNeeded = true
                     )
                 }
             }
@@ -469,12 +455,16 @@ fun IranianBankCard(
 
         if (account.cardNumber.isNotBlank()) {
             TextButton(
-                onClick = { copyToClipboard(context, account.cardNumber, "شماره کارت کپی شد") },
+                onClick = { copyToClipboard(context, IranianBankHelper.cleanDigits(account.cardNumber), "شماره کارت کپی شد") },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Outlined.ContentCopy, contentDescription = "کپی شماره کارت", modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(formattedCardNumber, style = MaterialTheme.typography.bodyMedium)
+                SingleLineText(
+                    formattedCardNumber,
+                    style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
+                    scrollIfNeeded = true
+                )
             }
         }
         if (onEdit != null) {
@@ -499,13 +489,14 @@ fun IranianBankCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "شبا: ${account.iban.trim().uppercase()}",
+                    SingleLineText(
+                        text = "شبا: \u2066${account.iban.trim().uppercase()}\u2069",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = AppFonts.textFamily(),
+                        style = TextStyle(fontFamily = AppFonts.textFamily()),
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        scrollIfNeeded = true
                     )
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,
@@ -531,7 +522,7 @@ fun IranianBankCard(
                 ) {
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("ارسال متن", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    SingleLineText("ارسال متن", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
                 Button(
@@ -542,7 +533,7 @@ fun IranianBankCard(
                 ) {
                     Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("ارسال عکس کارت", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    SingleLineText("ارسال عکس کارت", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

@@ -62,7 +62,7 @@ data class PersonProfile(
 
     fun toSubAccount(existing: PersonalSubAccount? = null): PersonalSubAccount =
         (existing ?: PersonalSubAccount(name = fullName, category = PERSONS_CATEGORY)).copy(
-            id = id,
+            id = existing?.id ?: id,
             name = fullName,
             category = PERSONS_CATEGORY,
             parentName = title.trim(),
@@ -71,7 +71,7 @@ data class PersonProfile(
             priority = priority,
             isQuickSelect = isStarred,
             updatedAt = System.currentTimeMillis()
-        ).let { if (syncId.isNotBlank()) it.copy(syncId = syncId) else it }
+        ).let { if (existing == null && syncId.isNotBlank()) it.copy(syncId = syncId) else it }
 
     companion object {
         fun fromSubAccount(sub: PersonalSubAccount): PersonProfile {

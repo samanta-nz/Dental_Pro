@@ -8,6 +8,7 @@ alter table public.appointments add column if not exists planned_treatment_sync_
 alter table public.appointments add column if not exists doctor_sync_id text not null default '';
 alter table public.payments add column if not exists installment_sync_id text not null default '';
 alter table public.payments add column if not exists settled_at bigint;
+alter table public.expense_payments add column if not exists cheque_status text not null default 'PENDING';
 alter table public.party_accounts add column if not exists staff_sync_id text not null default '';
 alter table public.clinic_expenses add column if not exists due_date bigint;
 alter table public.clinic_settings add column if not exists opening_minute integer not null default 0;
@@ -110,7 +111,7 @@ revoke all on function dental_private.staff_may_upsert(text,text,text) from publ
 grant execute on function dental_private.staff_may_upsert(text,text,text) to authenticated;
 
 create or replace function dental_private.check_staff_cancellation()
-returns trigger language plpgsql security definer set search_path = '' as $$
+returns trigger language plpgsql security invoker set search_path = '' as $$
 declare
   old_row jsonb := to_jsonb(old);
   new_row jsonb := to_jsonb(new);
@@ -120,7 +121,8 @@ declare
     (tg_table_name = 'appointments' and new_row->>'status' = 'CANCELED' and
       old_row->>'status' is distinct from 'CANCELED');
 begin
-  if auth.uid() is null or auth.uid()::text = old.owner_id then return new; end if;
+  -- Bank balance and ledger projections run under their server-owned trigger functions.
+  if current_user <> 'authenticated' or auth.uid()::text = old.owner_id then return new; end if;
   if cancel and not dental_private.staff_permission(old.owner_id,bit,4) then
     raise exception 'Cancellation requires delete permission' using errcode = '42501';
   end if;

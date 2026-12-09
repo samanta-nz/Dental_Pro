@@ -46,6 +46,7 @@ import com.example.R
 import com.example.data.*
 import com.example.reports.*
 import com.example.ui.DentalViewModel
+import com.example.ui.components.SingleLineText
 import com.example.ui.BackupSelectionConfig
 import com.example.ui.CloudBackupRecord
 import com.example.ui.theme.*
@@ -4830,77 +4831,31 @@ fun InteractiveAppointmentsCalendar(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header Row: Title & View Mode Switcher
+            SingleLineText(
+                text = if (isPersian) "تقویم شمسی و مدیریت نوبت‌ها" else "Persian Calendar & Appointments Board",
+                modifier = Modifier.fillMaxWidth(),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                scrollIfNeeded = true
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = if (isPersian) "تقویم شمسی و مدیریت نوبت‌ها" else "Persian Calendar & Appointments Board",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                val modes = listOf(
+                    Triple("GRID", if (isPersian) "تقویم ماهانه" else "Monthly Grid", Icons.Default.CalendarMonth),
+                    Triple("LIST", if (isPersian) "روزشمار" else "Days List", Icons.Default.ViewList)
                 )
-
-                // Mode Toggle Switcher
-                Row(
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        .padding(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Surface(
-                        color = if (calendarViewMode == "GRID") MaterialTheme.colorScheme.primary else Color.Transparent,
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable { calendarViewMode = "GRID" }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.CalendarMonth,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = if (calendarViewMode == "GRID") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = if (isPersian) "تقویم ماهانه" else "Monthly Grid",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (calendarViewMode == "GRID") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = if (calendarViewMode == "LIST") MaterialTheme.colorScheme.primary else Color.Transparent,
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable { calendarViewMode = "LIST" }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.ViewList,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = if (calendarViewMode == "LIST") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = if (isPersian) "روزشمار" else "Days List",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (calendarViewMode == "LIST") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                for ((mode, label, icon) in modes) {
+                    FilterChip(
+                        selected = calendarViewMode == mode,
+                        onClick = { calendarViewMode = mode },
+                        modifier = Modifier.weight(1f),
+                        label = { SingleLineText(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    )
                 }
-
             }
 
             if (selectedApptForReschedule != null) {
@@ -5747,28 +5702,34 @@ fun BankAccountsManagerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Top Header
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = if (isPersian) "بازگشت" else "Back")
+            }
+            Column(Modifier.weight(1f)) {
+                SingleLineText(
+                    text = if (isPersian) "مدیریت حساب‌ها و کارت‌های بانکی" else "Bank Cards & Accounts",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 22.sp,
+                    minFontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    scrollIfNeeded = true
+                )
+                val totals = if (isPersian) {
+                    "${bankAccounts.size} حساب فعال | موجودی ${formatAmount(totalBalance)} تومان"
+                } else {
+                    "${bankAccounts.size} accounts | Total ${formatAmount(totalBalance)} tomans"
                 }
-                Column {
-                    Text(
-                        text = if (isPersian) "مدیریت حساب‌ها و کارت‌های بانکی" else "Bank Cards & Accounts",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "${bankAccounts.size} ${if (isPersian) "حساب فعال" else "Accounts"} | ${if (isPersian) "مجموع موجودی:" else "Total:"} ${formatAmount(totalBalance)} تومان",
-                        fontSize = 12.sp,
-                        color = Color.Gray
-                    )
-                }
+                SingleLineText(
+                    text = totals,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    scrollIfNeeded = true
+                )
             }
         }
 

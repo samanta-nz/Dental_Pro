@@ -601,7 +601,7 @@ private fun AccountFilterDropdown(
 
 // ——— داده‌های جریات اشخاص (همان منطق واحدِ «حساب اشخاص») ———
 
-internal data class PersonDocRow(val date: Long, val label: String, val amount: Long)
+internal data class PersonDocRow(val key: String, val date: Long, val label: String, val amount: Long)
 
 internal fun buildPersonDocRows(
     childrenExpenses: List<ChildrenExpense>,
@@ -614,7 +614,11 @@ internal fun buildPersonDocRows(
     }
     childrenExpenses
         .filter { !it.isDeleted && it.childName.isNotBlank() }
-        .forEach { e -> put(e.childName.trim(), PersonDocRow(e.date, e.title.trim().ifBlank { if (isPersian) "برداشت بانکی" else "Bank withdrawal" }, e.amount)) }
+        .forEach { expense ->
+            val label = expense.title.trim().ifBlank { if (isPersian) "برداشت بانکی" else "Bank withdrawal" }
+            val key = "person-expense:" + expense.syncId.ifBlank { expense.id.toString() }
+            put(expense.childName.trim(), PersonDocRow(key, expense.date, label, expense.amount))
+        }
     transactions
         .filter { !it.isDeleted && it.subAccountName.startsWith(PERSON_DOC_PREFIX) }
         .forEach { tx ->
@@ -623,9 +627,10 @@ internal fun buildPersonDocRows(
             val desc = tx.description.trim()
                 .substringBefore(" — $person").trim()
                 .ifBlank { if (isPersian) "برداشت بانکی" else "Bank withdrawal" }
-            put(person, PersonDocRow(tx.date, desc, tx.amount))
+            val key = "legacy-person-transaction:" + tx.syncId.ifBlank { tx.id.toString() }
+            put(person, PersonDocRow(key, tx.date, desc, tx.amount))
         }
-    return map.mapValues { entry -> entry.value.sortedBy { it.date } }
+    return map.mapValues { entry -> entry.value.sortedWith(compareBy(PersonDocRow::date, PersonDocRow::key)) }
 }
 
 /** ماندهٔ علامت‌دار شخص = مبلغ اولیه + جمع اسناد؛ منفی = بدهکار. */
@@ -667,6 +672,8 @@ private fun ColumnScope.PersonsFullListSection(
     var fPriorityStr by remember { mutableStateOf("") }
     var fStarred by remember { mutableStateOf(false) }
     var expandedPerson by remember { mutableStateOf<String?>(null) }
+    var savingPerson by remember { mutableStateOf(false) }
+    var personSaveFailed by remember { mutableStateOf(false) }
 
     val dayMs = 24L * 60 * 60 * 1000
 
@@ -821,11 +828,16 @@ private fun ColumnScope.PersonsFullListSection(
                                         isStarred = fStarred
                                     )
                                     if (profile.fullName.isNotBlank()) {
-                                        viewModel.savePersonProfile(profile)
-                                        showForm = false
+                                        savingPerson = true
+                                        personSaveFailed = false
+                                        viewModel.savePersonProfile(profile) { saved ->
+                                            savingPerson = false
+                                            personSaveFailed = !saved
+                                            if (saved) showForm = false
+                                        }
                                     }
                                 },
-                                enabled = fFirst.isNotBlank() || fLast.isNotBlank(),
+                                enabled = !savingPerson && (fFirst.isNotBlank() || fLast.isNotBlank()),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(if (editingId == 0L) t("ثبت", "Save") else t("به‌روزرسانی", "Update"), fontWeight = FontWeight.Bold, fontSize = 11.sp)
@@ -833,6 +845,12 @@ private fun ColumnScope.PersonsFullListSection(
                             if (editingId != 0L) {
                                 TextButton(onClick = { showForm = false }) { Text(t("انصراف", "Cancel"), fontSize = 11.sp) }
                             }
+                        }
+                        if (personSaveFailed) {
+                            Text(
+                                t("ثبت شخص انجام نشد. مجوز و نام را بررسی کنید.", "Could not save this person. Check permissions and name."),
+                                color = MaterialTheme.colorScheme.error
+                            )
                         }
                     }
                 }

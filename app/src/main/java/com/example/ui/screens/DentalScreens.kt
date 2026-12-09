@@ -91,6 +91,7 @@ import com.example.R
 import com.example.data.*
 import com.example.reports.*
 import com.example.ui.DentalViewModel
+import com.example.ui.components.SingleLineText
 import com.example.feature.auth.allowsModule
 import com.example.feature.auth.StaffAction
 import com.example.ui.navigation.DentalRoute
@@ -342,10 +343,13 @@ fun MainDentalScreen(
                                 contentScale = ContentScale.Crop
                             )
                         }
-                            Text(
+                            SingleLineText(
                                 text = viewModel.label("app_title"),
+                                modifier = Modifier.weight(1f).clickable { showClinicAccountDialog = true },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp,
+                                minFontSize = 10.sp,
+                                scrollIfNeeded = true,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -364,7 +368,7 @@ fun MainDentalScreen(
                             )
                         }
 
-                        StaffSessionButton(viewModel, isPersian)
+                        StaffSessionButton(viewModel, isPersian, compact = true)
                         val activeRole by viewModel.currentUserRole.collectAsStateWithLifecycle()
                         var roleMenuExpanded by remember { mutableStateOf(false) }
                         var showDoctorAuthDialog by remember { mutableStateOf(false) }
@@ -405,8 +409,11 @@ fun MainDentalScreen(
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = activeRole.titleFa,
+                                    SingleLineText(
+                                        text = when (activeRole) {
+                                            com.example.feature.auth.UserRole.DOCTOR -> if (isPersian) "پزشک" else "Doctor"
+                                            else -> if (isPersian) "منشی" else "Assistant"
+                                        },
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -437,7 +444,7 @@ fun MainDentalScreen(
                                                     Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(14.dp))
                                                 }
                                                 Text(
-                                                    text = role.titleFa,
+                                                    text = if (isPersian) role.titleFa else role.titleEn,
                                                     fontWeight = if (activeRole == role) FontWeight.Bold else FontWeight.Normal
                                                 )
                                             }
@@ -3309,10 +3316,11 @@ fun PatientDetailsView(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = treatment.title,
+                                            SingleLineText(
+                                                text = treatment.title.removeSuffix(" (دندان‌های ${treatment.selectedTeeth.trim()})"),
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 14.sp,
+                                                scrollIfNeeded = true,
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .threeSecondLongPress(
@@ -3334,8 +3342,32 @@ fun PatientDetailsView(
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
-                                        // ——— سطر ۲: تاریخ ———
-                                        Text(text = viewModel.formatDate(treatment.date), fontSize = 11.sp, color = Color.Gray)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            SingleLineText(
+                                                text = viewModel.formatDate(treatment.date),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Surface(
+                                                modifier = Modifier.weight(1f, fill = false),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                SingleLineText(
+                                                    text = (if (isPersian) "دندان‌ها" else "Teeth") + ": \u2066" +
+                                                        treatment.selectedTeeth.ifBlank { "—" } + "\u2069",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    scrollIfNeeded = true
+                                                )
+                                            }
+                                        }
                                         if (isTreatmentExpanded) {
                                             com.example.ui.components.AssistantNamesRow(
                                                 assistantIds = treatment.assistantIds,
@@ -3345,31 +3377,11 @@ fun PatientDetailsView(
                                             )
                                         }
 
-                                        // Row containing Tooth Numbers Field NEXT TO the 3-state Status Selector/Chips
                                         Row(
-                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            // Teeth Field
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                                                shape = RoundedCornerShape(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (treatment.selectedTeeth.isNotBlank()) {
-                                                        if (isPersian) "دندان‌ها: ${treatment.selectedTeeth}" else "Teeth: ${treatment.selectedTeeth}"
-                                                    } else {
-                                                        if (isPersian) "دندان‌ها: —" else "Teeth: —"
-                                                    },
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-
-                                            // Status Chips ("برنامه‌ریزی شده", "در حال انجام", "تمام شده")
                                             val currentStatus = when (treatment.status) {
                                                 "COMPLETED", "تمام شده", "تکمیل شده", "پایان یافته" -> "COMPLETED"
                                                 "IN_PROGRESS", "در حال انجام", "در حال درمان" -> "IN_PROGRESS"
@@ -3382,42 +3394,42 @@ fun PatientDetailsView(
                                                 "COMPLETED" to (if (isPersian) "تمام شده" else "Completed")
                                             )
 
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                statusOptions.forEach { (stKey, stLabel) ->
-                                                    val isSel = currentStatus == stKey
-                                                    val bg = if (isSel) {
-                                                        when (stKey) {
-                                                            "COMPLETED" -> Color(0xFFE8F5E9)
-                                                            "IN_PROGRESS" -> Color(0xFFFFF3E0)
-                                                            else -> MaterialTheme.colorScheme.surfaceVariant
-                                                        }
-                                                    } else {
-                                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                            statusOptions.forEach { (stKey, stLabel) ->
+                                                val isSel = currentStatus == stKey
+                                                val bg = if (isSel) {
+                                                    when (stKey) {
+                                                        "COMPLETED" -> Color(0xFFE8F5E9)
+                                                        "IN_PROGRESS" -> Color(0xFFFFF3E0)
+                                                        else -> MaterialTheme.colorScheme.surfaceVariant
                                                     }
-                                                    val textColor = if (isSel) {
-                                                        when (stKey) {
-                                                            "COMPLETED" -> Color(0xFF2E7D32)
-                                                            "IN_PROGRESS" -> Color(0xFFE65100)
-                                                            else -> Color.DarkGray
-                                                        }
-                                                    } else {
-                                                        Color.Gray
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                                }
+                                                val textColor = if (isSel) {
+                                                    when (stKey) {
+                                                        "COMPLETED" -> Color(0xFF2E7D32)
+                                                        "IN_PROGRESS" -> Color(0xFFE65100)
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                                                     }
-
-                                                    Surface(
-                                                        color = bg,
-                                                        shape = RoundedCornerShape(4.dp),
-                                                        border = if (isSel) BorderStroke(1.dp, textColor.copy(alpha = 0.5f)) else null
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                                Surface(
+                                                    modifier = Modifier.weight(1f),
+                                                    color = bg,
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    border = if (isSel) BorderStroke(1.dp, textColor.copy(alpha = 0.5f)) else null
+                                                ) {
+                                                    Box(
+                                                        Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                                        contentAlignment = Alignment.Center
                                                     ) {
-                                                        Text(
+                                                        SingleLineText(
                                                             text = stLabel,
-                                                            fontSize = 9.sp,
+                                                            fontSize = 11.sp,
+                                                            minFontSize = 9.sp,
                                                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                                            color = textColor,
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                            color = textColor
                                                         )
                                                     }
                                                 }
