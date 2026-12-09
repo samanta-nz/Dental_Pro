@@ -598,13 +598,23 @@ fun PatientSendActionsRow(
     fun hasUsablePhone() = patient.phone.isNotBlank() && patient.phone != "ثبت نشده"
 
     fun sendStatementViaMessenger(messenger: String) {
-        val totalCost = treatments.sumOf { it.netCost }
+        val billedTreatments = treatments.filter { !it.isDeleted && it.status == "COMPLETED" }
+        val totalCost = billedTreatments.sumOf { it.billedCost }
         val totalPaid = payments.postedTotal()
         val balance = totalCost - totalPaid
         
         if (messenger == "واتساپ") {
-            val items = treatments.sortedByDescending { it.date }.take(12).map {
-                SummaryLineItem(it.title, viewModel.formatDate(it.date), "${formatAmount(it.netCost)} $currency")
+            val ordered = billedTreatments.sortedByDescending { it.date }
+            val items = ordered.take(12).map {
+                SummaryLineItem(it.title, viewModel.formatDate(it.date), "${formatAmount(it.billedCost)} $currency")
+            }.toMutableList()
+            if (ordered.size > 12) {
+                val remaining = ordered.drop(12)
+                items.add(SummaryLineItem(
+                    if (isPersian) "${remaining.size} خدمت دیگر (جمع)" else "${remaining.size} additional services (subtotal)",
+                    if (isPersian) "ریز کامل در پرونده" else "Full details in record",
+                    "${formatAmount(remaining.sumOf { it.billedCost })} $currency"
+                ))
             }
             val footer = listOf(
                 (if (isPersian) "جمع هزینه درمان‌ها" else "Total treatment cost") to "${formatAmount(totalCost)} $currency",
@@ -635,7 +645,7 @@ fun PatientSendActionsRow(
     }
 
     fun sendTreatmentPlanViaMessenger(messenger: String) {
-        val planned = treatments.filter { it.status == "PLANNED" }
+        val planned = treatments.filter { !it.isDeleted && it.status == "PLANNED" }
         val totalPrice = planned.sumOf { it.netCost }
         if (messenger == "واتساپ") {
             val items = planned.map {

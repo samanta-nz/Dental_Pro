@@ -1309,7 +1309,8 @@ public data class DisplayDoc(
     val createdAt: Long,
     val notes: String,
     val fileId: String?,
-    val docId: Long?
+    val docId: Long?,
+    val docType: String = "OTHER"
 )
 
 @Composable
@@ -1337,7 +1338,7 @@ fun ClinicalDocumentsTab(
                 DisplayDoc(title = "سند قدیمی", createdAt = 0L, notes = "", fileId = legacyPath, docId = null)
             }
         val modern = patientDocs.map {
-            DisplayDoc(title = it.title, createdAt = it.createdAt, notes = it.notes, fileId = it.fileId ?: it.uri, docId = it.id)
+            DisplayDoc(title = it.title, createdAt = it.createdAt, notes = it.notes, fileId = it.fileId ?: it.uri, docId = it.id, docType = it.docType)
         }
         legacy + modern
     }
@@ -1404,79 +1405,13 @@ fun ClinicalDocumentsTab(
 
     var selectedDocTab by remember { mutableIntStateOf(0) } // 0: Scans & Live Imaging, 1: Before & After Photos, 2: Consents & Signatures
 
-    // Categorize documents into 3 distinct sections
-    val scansList = remember(docList) {
-        docList.filter { doc ->
-            !doc.title.contains("قبل") && !doc.title.contains("بعد") && !doc.title.contains("امضا") && !doc.title.contains("رضایت")
-        }
-    }
-
-    val beforeAfterList = remember(docList) {
-        docList.filter { doc ->
-            doc.title.contains("قبل") || doc.title.contains("بعد") || doc.title.contains("درمان") || doc.title.contains("بالینی")
-        }
-    }
-
-    val consentsList = remember(docList) {
-        docList.filter { doc ->
-            doc.title.contains("رضایت") || doc.title.contains("امضا")
-        }
-    }
-
-    val latestSignatureDoc = remember(consentsList) {
-        consentsList.firstOrNull { doc ->
-            !doc.fileId.isNullOrBlank()
-        }
-    }
-
-    // The consent/signature PatientDocument backing latestSignatureDoc, resolved by DOC_ID
-    // rather than by re-reading its pipe-string's index 3 (which is PatientDocument.uri, a
-    // local-cache-only path — never valid base64; see fetchSignatureBase64 below).
-    val latestSignatureFileDoc = remember(latestSignatureDoc, patientDocs) {
-        val docId = latestSignatureDoc?.docId
-        patientDocs.firstOrNull { it.id == docId }
-    }
-
+    // New records use explicit document types; legacy PHOTO titles use exact known labels.
+    fun isBeforeAfter(doc: DisplayDoc) = doc.docType in setOf("BEFORE_TREATMENT", "AFTER_TREATMENT") ||
+        (doc.docType == "PHOTO" && doc.title in setOf("تصویر قبل از درمان", "تصویر بعد از درمان", "تصویر بالینی"))
+    val consentsList = remember(docList) { docList.filter { it.docType == "CONSENT" } }
+    val beforeAfterList = remember(docList) { docList.filter { isBeforeAfter(it) } }
+    val scansList = remember(docList) { docList.filter { it.docType != "CONSENT" && !isBeforeAfter(it) } }
     val coroutineScope = rememberCoroutineScope()
-
-    // Resolves a shareable signature image to Base64 (supporting PatientDocument,
-    // local file path, and patient's admission signature signatureFileId).
-    suspend fun fetchSignatureBase64(doc: PatientDocument?): String {
-        // 1. Check attached PatientDocument if present
-        if (doc != null) {
-            val fileId = doc.fileId
-            if (!fileId.isNullOrBlank()) {
-                val cached = doc.localCachePath?.let { java.io.File(it) }
-                val file = if (cached != null && cached.exists() && cached.length() > 0) {
-                    cached
-                } else if (fileId.startsWith("/") && java.io.File(fileId).exists()) {
-                    java.io.File(fileId)
-                } else {
-                    com.example.sync.SyncEngine.downloadFile(context, fileId, com.example.util.Supabase.BUCKET_PATIENT_MEDIA)
-                }
-                if (file != null && file.exists()) {
-                    return try {
-                        android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
-                    } catch (e: Exception) { "" }
-                }
-            }
-        }
-        // 2. Fallback: check patient's own registered admission signature (signatureFileId)
-        val patSig = patient.signatureFileId
-        if (!patSig.isNullOrBlank()) {
-            val file = if (patSig.startsWith("/") && java.io.File(patSig).exists()) {
-                java.io.File(patSig)
-            } else {
-                com.example.sync.SyncEngine.downloadFile(context, patSig, com.example.util.Supabase.BUCKET_PATIENT_MEDIA)
-            }
-            if (file != null && file.exists()) {
-                return try {
-                    android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
-                } catch (e: Exception) { "" }
-            }
-        }
-        return ""
-    }
 
     Column(
         modifier = Modifier
@@ -1555,8 +1490,7 @@ fun ClinicalDocumentsTab(
                                 Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    if (consentsList.isEmpty()) (if (isPersian) "دریافت یکبار امضای دیجیتال و فرم رضایتنامه استاندارد" else "Capture One-Time Signature & Standard Consent")
-                                    else (if (isPersian) "تجدید امضا / صدور رضایتنامه جدید" else "Re-sign / Issue New Consent"),
+                                    if (isPersian) "ثبت امضای رضایت‌نامه جدید" else "Capture signature for a new consent",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1586,147 +1520,12 @@ fun ClinicalDocumentsTab(
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val positiveItems = mutableListOf<String>()
-                                        if (patient.medicalHistory.isNotBlank()) positiveItems.add(patient.medicalHistory)
-                                        if (patient.medicalAlerts.isNotBlank()) positiveItems.add("هشدارهای پزشکی: ${patient.medicalAlerts}")
-                                        if (patient.note.isNotBlank()) positiveItems.add("ملاحظات: ${patient.note}")
-
-                                        coroutineScope.launch {
-                                            val sigBase64 = fetchSignatureBase64(latestSignatureFileDoc)
-
-                                            val imgFile = com.example.reports.generateAdmissionFormCardImage(
-                                                context = context,
-                                                patientName = patient.name,
-                                                patientPhone = patient.phone,
-                                                patientAge = if (patient.age > 0) "${patient.age} ساله" else "ثبت نشده",
-                                                patientNationalId = patient.patientCode,
-                                                admissionDateStr = viewModel.formatDate(System.currentTimeMillis()),
-                                                positiveMedicalHistory = positiveItems,
-                                                chiefComplaint = if (patient.note.isNotBlank()) patient.note else "چکاپ و درمان دندانپزشکی",
-                                                signatureBase64 = sigBase64,
-                                                clinicName = if (clinicSettings.clinicName.isNotBlank()) clinicSettings.clinicName else "کلینیک دندانپزشکی",
-                                                themeSpec = viewModel.currentExportTheme()
-                                            )
-                                            com.example.reports.shareImageToWhatsApp(context, imgFile, patient.phone)
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (isPersian) "ارسال تصویر فرم پذیرش با امضا" else "Share Admission Form Image", fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        val consentTitles = consentsList.map { it.title }.filter { it.isNotBlank() }
-                                        val consentTitleText = if (consentTitles.isNotEmpty()) consentTitles.joinToString("، ") else "رضایت‌نامه آگاهانه و برائت‌نامه خدمات دندان‌پزشکی"
-
-                                        coroutineScope.launch {
-                                            val sigBase64 = fetchSignatureBase64(latestSignatureFileDoc)
-
-                                            val template = com.example.data.LegalConsentKnowledgeBase.getTemplates().firstOrNull { consentTitleText.contains(it.title) } ?: com.example.data.LegalConsentKnowledgeBase.getTemplates().last()
-                                            val finalLegalText = com.example.data.LegalConsentKnowledgeBase.buildFinalLegalText(
-                                                template = template,
-                                                patientName = patient.name,
-                                                patientNationalId = patient.patientCode,
-                                                patientFatherName = "",
-                                                signerRole = "خود بیمار",
-                                                doctorName = clinicSettings.doctorName,
-                                                medicalNo = "",
-                                                clinicName = clinicSettings.clinicName,
-                                                treatmentTitle = consentTitleText
-                                            )
-
-                                            val imgFile = com.example.reports.generateLegalConsentFormDocument(
-                                                context = context,
-                                                patientName = patient.name,
-                                                patientNationalId = patient.patientCode,
-                                                patientPhone = patient.phone,
-                                                patientAge = if (patient.age > 0) "${patient.age} ساله" else "ثبت نشده",
-                                                signerRole = "خود بیمار",
-                                                doctorName = if (clinicSettings.doctorName.isNotBlank()) clinicSettings.doctorName else "پزشک معالج",
-                                                doctorMedicalNo = "",
-                                                clinicName = if (clinicSettings.clinicName.isNotBlank()) clinicSettings.clinicName else "کلینیک دندان‌پزشکی",
-                                                consentTitle = consentTitleText,
-                                                legalText = finalLegalText,
-                                                signatureBase64 = sigBase64,
-                                                themeSpec = viewModel.currentExportTheme()
-                                            )
-
-                                            val uri = com.example.reports.fileProviderUri(context, imgFile)
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "image/png"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            try {
-                                                context.startActivity(Intent.createChooser(shareIntent, "چاپ و بایگانی سند رسمی رضایت‌نامه (ارائه به مراجع قانونی)"))
-                                            } catch (e: Exception) {}
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (isPersian) "چاپ / ارائه به مراجع قانونی" else "Print / Archivable Document", fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-
-                                Button(
-                                    onClick = {
-                                        val consentTitles = consentsList.map { it.title }.filter { it.isNotBlank() }
-                                        val consentTitleText = if (consentTitles.isNotEmpty()) consentTitles.joinToString("، ") else "رضایت‌نامه آگاهانه و برائت‌نامه خدمات دندان‌پزشکی"
-
-                                        coroutineScope.launch {
-                                            val sigBase64 = fetchSignatureBase64(latestSignatureFileDoc)
-
-                                            val template = com.example.data.LegalConsentKnowledgeBase.getTemplates().firstOrNull { consentTitleText.contains(it.title) } ?: com.example.data.LegalConsentKnowledgeBase.getTemplates().last()
-                                            val finalLegalText = com.example.data.LegalConsentKnowledgeBase.buildFinalLegalText(
-                                                template = template,
-                                                patientName = patient.name,
-                                                patientNationalId = patient.patientCode,
-                                                patientFatherName = "",
-                                                signerRole = "خود بیمار",
-                                                doctorName = clinicSettings.doctorName,
-                                                medicalNo = "",
-                                                clinicName = clinicSettings.clinicName,
-                                                treatmentTitle = consentTitleText
-                                            )
-
-                                            val imgFile = com.example.reports.generateLegalConsentFormDocument(
-                                                context = context,
-                                                patientName = patient.name,
-                                                patientNationalId = patient.patientCode,
-                                                patientPhone = patient.phone,
-                                                patientAge = if (patient.age > 0) "${patient.age} ساله" else "ثبت نشده",
-                                                signerRole = "خود بیمار",
-                                                doctorName = if (clinicSettings.doctorName.isNotBlank()) clinicSettings.doctorName else "پزشک معالج",
-                                                doctorMedicalNo = "",
-                                                clinicName = if (clinicSettings.clinicName.isNotBlank()) clinicSettings.clinicName else "کلینیک دندان‌پزشکی",
-                                                consentTitle = consentTitleText,
-                                                legalText = finalLegalText,
-                                                signatureBase64 = sigBase64,
-                                                themeSpec = viewModel.currentExportTheme()
-                                            )
-                                            com.example.reports.shareImageToWhatsApp(context, imgFile, patient.phone)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (isPersian) "ارسال واتساپ" else "Send via WhatsApp", fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
+                            Text(
+                                if (isPersian) "امضای قدیمی را نمی‌توان روی متن بازتولیدشده قرار داد. اصل سند ثبت‌شده را از فهرست زیر مشاهده کنید. بازتولید فرم امضاشده تا تکمیل بایگانی نسخه‌دار غیرفعال است."
+                                else "A previous signature cannot be placed on regenerated text. View the original stored document below. Signed regeneration is disabled until versioned archiving is complete.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -1735,7 +1534,7 @@ fun ClinicalDocumentsTab(
 
         val currentTabDocs = when (selectedDocTab) {
             0 -> scansList
-            1 -> beforeAfterList.filterNot { doc -> doc.title.contains("امضا") || doc.title.contains("رضایت") }
+            1 -> beforeAfterList
             else -> consentsList
         }
 
@@ -1780,7 +1579,7 @@ fun ClinicalDocumentsTab(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 currentTabDocs.forEach { doc ->
-                    val isSignatureDoc = doc.title.contains("امضا") || doc.title.contains("رضایت")
+                    val isSignatureDoc = doc.docType == "CONSENT"
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1804,36 +1603,10 @@ fun ClinicalDocumentsTab(
                                         contentScale = if (isSignatureDoc) ContentScale.Fit else ContentScale.Crop
                                     )
                                 } else {
-                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                        val w = size.width
-                                        val h = size.height
-                                        val path = androidx.compose.ui.graphics.Path().apply {
-                                            moveTo(0f, h * 0.7f)
-                                            quadraticTo(w * 0.25f, h * 0.65f, w * 0.5f, h * 0.75f)
-                                            quadraticTo(w * 0.75f, h * 0.8f, w, h * 0.7f)
-                                            lineTo(w, h)
-                                            lineTo(0f, h)
-                                            close()
-                                        }
-                                        drawPath(path, Color.White.copy(alpha = 0.15f))
-                                        for (i in 2..8) {
-                                            val cx = w * (i * 0.11f)
-                                            val cy = h * 0.5f
-                                            drawCircle(Color.White.copy(alpha = 0.2f), radius = 18f, center = androidx.compose.ui.geometry.Offset(cx, cy))
-                                            drawLine(Color.White.copy(alpha = 0.35f), start = androidx.compose.ui.geometry.Offset(cx, cy), end = androidx.compose.ui.geometry.Offset(cx, cy + 28f), strokeWidth = 3f)
-                                        }
-                                    }
                                     Text(
-                                        text = "SCAN_SAMPLE_SECURED_XRAY",
-                                        fontSize = 9.sp,
-                                        color = Color.Green.copy(alpha = 0.4f),
-                                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                                    )
-                                    Icon(
-                                        Icons.Default.HealthAndSafety,
-                                        contentDescription = null,
-                                        tint = Color.White.copy(alpha = 0.2f),
-                                        modifier = Modifier.size(50.dp)
+                                        if (isPersian) "فایل سند در دسترس نیست" else "Document file unavailable",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -1845,7 +1618,7 @@ fun ClinicalDocumentsTab(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(text = doc.title, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(text = viewModel.formatDate(if (doc.createdAt > 0L) doc.createdAt else System.currentTimeMillis()), fontSize = 10.sp, color = Color.Gray)
+                                    Text(text = if (doc.createdAt > 0L) viewModel.formatDate(doc.createdAt) else if (isPersian) "تاریخ ثبت نامشخص" else "Date unknown", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (doc.notes.isNotEmpty()) {
                                         Text(text = if (isPersian) "یادداشت: ${doc.notes}" else "Notes: ${doc.notes}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                                     }
@@ -1858,8 +1631,9 @@ fun ClinicalDocumentsTab(
                                         } else {
                                             // Handle legacy string deletion
                                             val currentUris = patient.documentUris.split(",").toMutableList()
-                                            if (currentUris.isNotEmpty()) {
-                                                currentUris.removeAt(currentUris.lastIndex)
+                                            val exactIndex = doc.fileId?.let { currentUris.indexOf(it) } ?: -1
+                                            if (exactIndex >= 0) {
+                                                currentUris.removeAt(exactIndex)
                                                 viewModel.updatePatient(patient.copy(documentUris = currentUris.joinToString(",")))
                                             }
                                         }
@@ -7906,14 +7680,20 @@ fun DigitalConsentSignatureDialog(
     var selectedTemplateId by remember { mutableStateOf(legalTemplates.first().id) }
     val currentTemplate = remember(selectedTemplateId) { com.example.data.LegalConsentKnowledgeBase.getTemplateById(selectedTemplateId) }
 
-    var nationalIdInput by remember { mutableStateOf(patient.patientCode) }
-    var fatherNameInput by remember { mutableStateOf("") }
+    var nationalIdInput by remember { mutableStateOf(patient.nationalId) }
+    var fatherNameInput by remember { mutableStateOf(patient.fatherName) }
     var signerRole by remember { mutableStateOf("خود بیمار") }
 
     val pathList = remember { mutableStateListOf<Path>() }
     var currentPath by remember { mutableStateOf<Path?>(null) }
     var drawTrigger by remember { mutableIntStateOf(0) }
     var signatureBoxSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+
+    LaunchedEffect(selectedTemplateId, nationalIdInput, fatherNameInput, signerRole) {
+        pathList.clear()
+        currentPath = null
+        drawTrigger++
+    }
 
     val fullLegalText = remember(selectedTemplateId, patient.name, nationalIdInput, fatherNameInput, signerRole) {
         com.example.data.LegalConsentKnowledgeBase.buildFinalLegalText(
@@ -8068,7 +7848,7 @@ fun DigitalConsentSignatureDialog(
                         )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = Color.LightGray)
                         Text(
-                            text = "✓ امضاکننده با ثبت امضا و اثر انگشت الکترونیکی زیر، تمامی مفاد فوق را تایید و برائت صریح پزشک معالج را صادر می‌نماید.",
+                            text = "با ثبت امضای لمسی، امضاکننده متن نمایش‌داده‌شده را تأیید می‌کند. این برنامه اثر انگشت بیومتریک ثبت نمی‌کند.",
                             fontSize = 9.5.sp,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
@@ -8083,7 +7863,7 @@ fun DigitalConsentSignatureDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(text = "✍️ کادر امضای لمسی دیجیتال (با انگشت یا قلم):", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Text(text = "رسمیت قانونی - ماده ۷ و ۱۰ تجارت الکترونیک", fontSize = 9.sp, color = Color.Gray)
+                    Text(text = "امضای لمسی، نه گواهی رمزنگاری‌شده", fontSize = 9.sp, color = Color.Gray)
                 }
 
                 Box(
@@ -8590,7 +8370,11 @@ fun BeforeAfterComparisonDialog(
                             viewModel.addPatientDocument(
                                 patientId = patient.id,
                                 localFilePath = pendingRawData ?: "",
-                                docType = "PHOTO",
+                                docType = when (pendingPhotoTitle) {
+                                    "تصویر قبل از درمان" -> "BEFORE_TREATMENT"
+                                    "تصویر بعد از درمان" -> "AFTER_TREATMENT"
+                                    else -> "PHOTO"
+                                },
                                 title = pendingPhotoTitle,
                                 notes = pendingToothNote
                             )

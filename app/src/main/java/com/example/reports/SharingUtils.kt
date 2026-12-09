@@ -337,7 +337,7 @@ fun generateAdmissionFormCardImage(
         )
     } else {
         UnifiedImageGenerator.DocBlock.Paragraph(
-            "فاقد بیماری زمینه‌ای خاص، بر اساس اظهارات بیمار",
+            "سابقه پزشکی مثبت در اطلاعات موجود ثبت نشده است؛ به معنای رد بیماری نیست.",
             UnifiedImageGenerator.Emphasis.Success
         )
     }

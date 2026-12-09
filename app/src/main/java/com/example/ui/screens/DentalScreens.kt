@@ -1089,6 +1089,7 @@ fun PatientsScreen(viewModel: DentalViewModel) {
                 p.name.contains(q, ignoreCase = true) ||
                 p.phone.contains(q) ||
                 p.patientCode.contains(q, ignoreCase = true) ||
+                p.nationalId.contains(q) ||
                 p.id.toString() == q ||
                 p.medicalHistory.contains(q, ignoreCase = true) ||
                 p.referrer.contains(q, ignoreCase = true) ||
@@ -1162,7 +1163,7 @@ fun PatientsScreen(viewModel: DentalViewModel) {
                         )
                     }
                 }
-                if (!showArchived) {
+                if (!showArchived && viewModel.canPerform("patients", StaffAction.CREATE)) {
                     Button(
                         onClick = { showAddDialog = true },
                         shape = RoundedCornerShape(8.dp)
@@ -1252,6 +1253,8 @@ fun PatientsScreen(viewModel: DentalViewModel) {
                                 patientToDelete = patient
                             },
                             isArchivedView = showArchived,
+                            canArchive = viewModel.canPerform("patients", StaffAction.EDIT),
+                            canDelete = viewModel.canPerform("patients", StaffAction.DELETE),
                             onArchive = {
                                 patientToArchive = patient
                             },
@@ -1398,7 +1401,9 @@ fun PatientListItem(
     onDelete: () -> Unit,
     isArchivedView: Boolean = false,
     onArchive: () -> Unit = {},
-    onUnarchive: () -> Unit = {}
+    onUnarchive: () -> Unit = {},
+    canArchive: Boolean = true,
+    canDelete: Boolean = true
 ) {
     Card(
         modifier = Modifier
@@ -1465,19 +1470,19 @@ fun PatientListItem(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isArchivedView) {
+                if (canArchive && isArchivedView) {
                     // بازگردانی از آرشیو به لیست فعال
                     IconButton(onClick = onUnarchive) {
                         Icon(Icons.Default.Unarchive, contentDescription = if (isPersian) "بازگردانی" else "Unarchive", tint = MaterialTheme.colorScheme.primary)
                     }
-                } else {
+                } else if (canArchive) {
                     // بایگانی بیمار
                     IconButton(onClick = onArchive) {
                         Icon(Icons.Default.Archive, contentDescription = if (isPersian) "بایگانی" else "Archive", tint = MaterialTheme.colorScheme.secondary)
                     }
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = if (isPersian) "حذف بیمار" else "Delete patient", tint = Color.LightGray)
+                if (canDelete) IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = if (isPersian) "حذف بیمار" else "Delete patient", tint = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -2279,7 +2284,7 @@ fun PatientDetailsView(
                         .clip(CircleShape)
                         .background(avatarBg)
                         .border(2.dp, avatarBorder, CircleShape)
-                        .clickable { showAvatarPicker = true },
+                        .clickable(enabled = viewModel.canPerform("patients", StaffAction.EDIT)) { showAvatarPicker = true },
                     contentAlignment = Alignment.Center
                 ) {
                     if (!patient.photoFileId.isNullOrBlank()) {
@@ -2376,7 +2381,7 @@ fun PatientDetailsView(
                 }
 
                 // Edit Patient Pencil Button
-                IconButton(onClick = { showEditPatientDialog = true }) {
+                if (viewModel.canPerform("patients", StaffAction.EDIT)) IconButton(onClick = { showEditPatientDialog = true }) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "Edit Patient",
@@ -3044,7 +3049,7 @@ fun PatientDetailsView(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-            } else if (currentSubTab == "installments" && access.canAccessFinancial) {
+            } else if (currentSubTab == "installments" && viewModel.canPerform("billing", StaffAction.CREATE)) {
                 Button(
                     onClick = { showAddInstallmentDialog = true },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
@@ -3523,7 +3528,7 @@ fun PatientDetailsView(
                                     horizontalArrangement = Arrangement.End,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (!inst.isPaid) {
+                                    if (!inst.isPaid && viewModel.canPerform("payments", StaffAction.CREATE)) {
                                         Button(
                                             onClick = { installmentToPay = inst },
                                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
@@ -3535,7 +3540,7 @@ fun PatientDetailsView(
                                             Text(if (isPersian) "ثبت پرداخت قسط" else "Pay Installment", fontSize = 10.5.sp)
                                         }
                                     }
-                                    IconButton(onClick = { viewModel.deleteInstallment(inst) }) {
+                                    if (viewModel.canPerform("billing", StaffAction.DELETE)) IconButton(onClick = { viewModel.deleteInstallment(inst) }) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.LightGray)
                                     }
                                 }
@@ -7620,13 +7625,24 @@ fun MoreModulesGridScreen(viewModel: DentalViewModel) {
         Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        modules.chunked(2).forEach { rowModules ->
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    rowModules.forEach { (route, title, icon) ->
-                        ModuleMenuCard(title, "", icon, { viewModel.navigateTo(route) }, Modifier.weight(1f))
+        val groups = listOf(
+            (if (isPersian) "مدیریت مالی" else "Finance") to setOf("bank", "cheques", "expenses", "personal", "vendors"),
+            (if (isPersian) "مدیریت بالینی" else "Clinical") to setOf("labs", "drug_templates"),
+            (if (isPersian) "مدیریت و پشتیبانی" else "Administration") to setOf("maintenance", "reports", "staff_management", "settings")
+        )
+        groups.forEach { (title, routes) ->
+            val visible = modules.filter { it.first in routes }
+            if (visible.isNotEmpty()) {
+                item { MoreSectionTitle(title) }
+                visible.chunked(2).forEach { rowModules ->
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            rowModules.forEach { (route, label, icon) ->
+                                ModuleMenuCard(label, "", icon, { viewModel.navigateTo(route) }, Modifier.weight(1f))
+                            }
+                            if (rowModules.size == 1) Spacer(Modifier.weight(1f))
+                        }
                     }
-                    if (rowModules.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -7676,9 +7692,11 @@ fun ModuleMenuCard(
                 Icon(imageVector = icon, contentDescription = title, tint = MaterialTheme.colorScheme.primary)
             }
             Column {
-                Text(text = title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(text = desc, fontSize = 11.sp, color = Color.Gray, maxLines = 2)
+                SingleLineText(text = title, modifier = Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, fontSize = 14.sp, scrollIfNeeded = true)
+                if (desc.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(text = desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                }
             }
         }
     }
