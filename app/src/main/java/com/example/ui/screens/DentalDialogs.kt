@@ -586,7 +586,7 @@ fun AddPatientDialog(
     var customAlert by remember { mutableStateOf("") }
     var customMedication by remember { mutableStateOf("") }
     var note by remember { mutableStateOf(initialPatient?.note ?: "") }
-    var signatureFilePath by remember { mutableStateOf<String?>(initialPatient?.signatureFileId ?: initialPatient?.photoLocalPath) }
+    var signatureFilePath by remember { mutableStateOf<String?>(initialPatient?.signatureFileId?.takeIf { it.isNotBlank() }) }
     var showSignatureDialog by remember { mutableStateOf(false) }
     var attemptSaved by remember { mutableStateOf(false) }
 
@@ -988,6 +988,7 @@ fun AddPatientDialog(
 
                 // امضای دیجیتال
                 item {
+                    AdmissionSignaturePreview(signatureFilePath, isPersian)
                     OutlinedButton(
                         onClick = { showSignatureDialog = true },
                         modifier = Modifier.fillMaxWidth(),

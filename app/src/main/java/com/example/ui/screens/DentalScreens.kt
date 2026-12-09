@@ -1443,13 +1443,17 @@ fun PatientListItem(
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    SingleLineText(
                         text = getPatientFormattedName(patient.name, patient.gender, isPersian),
-                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall
+                        modifier = Modifier.fillMaxWidth(),
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                        scrollIfNeeded = true
                     )
-                    Text(text = patient.phone, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SingleLineText(
+                        text = patient.phone, modifier = Modifier.fillMaxWidth(),
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        scrollIfNeeded = true
+                    )
                     if (isArchivedView) {
                         Text(
                             text = if (isPersian) "در آرشیو" else "Archived",
@@ -2294,76 +2298,36 @@ fun PatientDetailsView(
                     }
                 }
 
-                // Main Patient Header Column taking full weight(1f)
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = getPatientFormattedName(patient.name, patient.gender, isPersian),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                        if (patient.patientCode.isNotBlank()) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                shape = RoundedCornerShape(4.dp)
-                            ) {
-                                Text(
-                                    text = patient.patientCode,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    // سن بیمار — سطرِ پایین کد بیمار (درخواست کاربر)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (patient.age > 0) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(4.dp)
-                            ) {
-                                Text(
-                                    text = "${patient.age} ${if (isPersian) "ساله" else "yrs"}",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "${if (isPersian) "تلفن: " else "Phone: "}${patient.phone.ifBlank { "ثبت نشده" }}",
-                            fontSize = 11.sp,
-                            color = Color.Gray
-                        )
-                        if (patient.birthDate.isNotBlank()) {
-                            Text(
-                                text = "${if (isPersian) "تولد: " else "Born: "}${patient.birthDate}",
-                                fontSize = 11.sp,
-                                color = Color.Gray
-                            )
-                        }
-                    }
-                    com.example.ui.components.AssistantNamesRow(
-                        assistantIds = patient.assistantIds,
-                        allStaff = allStaffMembersForDetails,
-                        isPersian = isPersian
+                Column(modifier = Modifier.weight(1f)) {
+                    SingleLineText(
+                        text = getPatientFormattedName(patient.name, patient.gender, isPersian),
+                        modifier = Modifier.fillMaxWidth(),
+                        fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                        scrollIfNeeded = true
                     )
+                    if (patient.patientCode.isNotBlank()) {
+                        SingleLineText(
+                            text = "\u2066${patient.patientCode}\u2069",
+                            modifier = Modifier.fillMaxWidth(),
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            scrollIfNeeded = true
+                        )
+                    }
                 }
             }
+
+            PatientIdentityRows(
+                phone = patient.phone,
+                birthDate = patient.birthDate,
+                age = patient.age,
+                isPersian = isPersian
+            )
+            com.example.ui.components.AssistantNamesRow(
+                assistantIds = patient.assistantIds,
+                allStaff = allStaffMembersForDetails,
+                isPersian = isPersian
+            )
 
             // ردیف مستقل آیکون‌های عملیاتی — زیر هدر برگ بیمار (تماس/پیامک/ادیت/رفرش)
             Row(
@@ -2494,7 +2458,7 @@ fun PatientDetailsView(
         val isRedRisk = hasMedicalAlerts || hasRiskySelfDeclaration
 
         // Only show Prominent Clinical Risks Card if the patient actually has medical alerts or a self-declaration on file
-        if (hasMedicalAlerts || hasSelfDeclaration) {
+        if (hasMedicalAlerts || hasSelfDeclaration || !patient.signatureFileId.isNullOrBlank()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -2554,25 +2518,31 @@ fun PatientDetailsView(
                     }
                 }
 
-                if (patient.selfDeclarationJson.isNotBlank()) {
+                if (hasSelfDeclaration || !patient.signatureFileId.isNullOrBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.Assignment, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = if (isPersian) "فرم خوداظهاری سلامت بیمار تکمیل شده" else "Health Declaration On File",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        Icon(Icons.Default.Assignment, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        SingleLineText(
+                            text = if (hasSelfDeclaration) {
+                                if (isPersian) "فرم خوداظهاری سلامت" else "Health declaration"
+                            } else {
+                                if (isPersian) "امضای پذیرش بیمار" else "Admission signature"
+                            },
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            scrollIfNeeded = true
+                        )
                         TextButton(
                             onClick = { showSelfDecDetailsDialog = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            contentPadding = PaddingValues(horizontal = 4.dp)
                         ) {
-                            Text(if (isPersian) "مشاهده پاسخ‌ها" else "View Answers", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            SingleLineText(
+                                text = if (isPersian) "مشاهده فرم و امضا" else "View form & signature",
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -2841,9 +2811,8 @@ fun PatientDetailsView(
                         "pregnant" to "5. بارداری یا شیردهی (ویژه بانوان)؟",
                         "surgery" to "6. سابقه جراحی یا بستری اخیر در بیمارستان؟"
                     )
-                    qLabels.map { (key, qText) ->
-                        qText to jsonObj.optString(key, "خیر")
-                    }
+                    qLabels.filter { (key, _) -> jsonObj.has(key) && !jsonObj.isNull(key) }
+                        .map { (key, qText) -> qText to jsonObj.optString(key) }
                 } catch(e: Exception) {
                     emptyList()
                 }
@@ -2880,45 +2849,14 @@ fun PatientDetailsView(
                                 }
                             }
                         } else {
-                            Text(text = patient.selfDeclarationJson, fontSize = 12.sp)
+                            Text(
+                                text = patient.selfDeclarationJson.ifBlank {
+                                    if (isPersian) "فرم خوداظهاری ثبت نشده است." else "No health declaration recorded."
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
-
-                        // کادر ثبت و نمایش امضای لمسی دیجیتال بیمار
-                        if (!patient.signatureFileId.isNullOrBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = Color.White),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "امضا و اثر انگشت الکترونیکی بیمار جهت تأیید صحت خوداظهاری پزشکی و درمان",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(80.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        SmartImage(
-                                            fileId = patient.signatureFileId,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Fit
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        AdmissionSignaturePreview(patient.signatureFileId, isPersian)
                     }
                 },
                 confirmButton = {
@@ -2951,20 +2889,22 @@ fun PatientDetailsView(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
+                    SingleLineText(
+                        modifier = Modifier.weight(1f),
+                        scrollIfNeeded = true,
                         text = "${formatAmount(kotlin.math.abs(netBalance))} $currency",
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 22.sp,
                         color = when {
-                            netBalance > 0 -> DebtColor
+                            netBalance > 0 -> MaterialTheme.colorScheme.onErrorContainer
                             netBalance < 0 -> ClearColor
                             else -> MaterialTheme.colorScheme.onPrimaryContainer
                         }
                     )
-                    Text(
+                    SingleLineText(
                         text = when {
                             netBalance > 0 -> viewModel.label("balance_debtor")
                             netBalance < 0 -> viewModel.label("balance_creditor")
@@ -2973,7 +2913,7 @@ fun PatientDetailsView(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
                         color = when {
-                            netBalance > 0 -> DebtColor
+                            netBalance > 0 -> MaterialTheme.colorScheme.onErrorContainer
                             netBalance < 0 -> ClearColor
                             else -> MaterialTheme.colorScheme.onPrimaryContainer
                         }
@@ -2984,12 +2924,12 @@ fun PatientDetailsView(
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(text = viewModel.label("total_treatments"), fontSize = 11.sp, color = Color.Gray)
-                        Text(text = "${formatAmount(totalCost)} $currency", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        SingleLineText(text = viewModel.label("total_treatments"), modifier = Modifier.fillMaxWidth(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                        SingleLineText(text = "${formatAmount(totalCost)} $currency", modifier = Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, fontSize = 13.sp, scrollIfNeeded = true)
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(text = viewModel.label("total_payments"), fontSize = 11.sp, color = Color.Gray)
-                        Text(text = "${formatAmount(totalPaid)} $currency", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        SingleLineText(text = viewModel.label("total_payments"), modifier = Modifier.fillMaxWidth(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                        SingleLineText(text = "${formatAmount(totalPaid)} $currency", modifier = Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, fontSize = 13.sp, scrollIfNeeded = true)
                     }
                 }
             }
@@ -3020,7 +2960,7 @@ fun PatientDetailsView(
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
             ) {
-                Text(viewModel.label("treatments_tab"), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                SingleLineText(viewModel.label("treatments_tab"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             if (access.canAccessFinancial) Button(
                 onClick = { currentSubTab = "payments" },
@@ -3031,7 +2971,7 @@ fun PatientDetailsView(
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
             ) {
-                Text(viewModel.label("payments_tab"), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                SingleLineText(viewModel.label("payments_tab"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             if (access.canAccessFinancial) Button(
                 onClick = { currentSubTab = "installments" },
@@ -3042,7 +2982,7 @@ fun PatientDetailsView(
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
             ) {
-                Text(if (isPersian) "اقساط و بدهی" else "Installments", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                SingleLineText(if (isPersian) "اقساط و بدهی" else "Installments", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             Button(
                 onClick = { currentSubTab = "documents" },
@@ -3053,7 +2993,7 @@ fun PatientDetailsView(
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
             ) {
-                Text(if (isPersian) "مدارک و امضا" else "Docs & Sign", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                SingleLineText(if (isPersian) "مدارک و امضا" else "Docs & Sign", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             if (access.canAccessTreatments) Button(
                 onClick = { currentSubTab = "prescriptions" },
@@ -3064,7 +3004,7 @@ fun PatientDetailsView(
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
             ) {
-                Text(if (isPersian) "نسخه پزشکی" else "Prescriptions", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                SingleLineText(if (isPersian) "نسخه پزشکی" else "Prescriptions", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -3605,6 +3545,7 @@ fun PatientDetailsView(
                 }
             }
         } else if (currentSubTab == "documents") {
+            AdmissionSignaturePreview(patient.signatureFileId, isPersian)
             ClinicalDocumentsTab(
                 patient = patient,
                 viewModel = viewModel,
