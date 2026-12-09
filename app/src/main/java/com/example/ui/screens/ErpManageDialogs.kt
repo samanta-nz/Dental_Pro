@@ -5,7 +5,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +27,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FixedIncome
 import com.example.data.PersonalSubAccount
 import com.example.ui.DentalViewModel
+import com.example.ui.components.ScrollableFormDialog
+import com.example.ui.components.SingleLineText
 
 /**
  * دیالوگ‌های مدیریتی بخش تنظیمات: درآمد‌های ثابت و سرفصل‌های شخصی.
@@ -47,25 +49,22 @@ fun ManageFixedIncomesDialog(
 
     fun t(fa: String, en: String) = if (isPersian) fa else en
 
-    var showForm by remember { mutableStateOf(false) }
-    var title by remember { mutableStateOf("") }
-    var amountStr by remember { mutableStateOf("") }
-    var dayStr by remember { mutableStateOf("1") }
+    var showForm by rememberSaveable { mutableStateOf(false) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var amountStr by rememberSaveable { mutableStateOf("") }
+    var dayStr by rememberSaveable { mutableStateOf("1") }
     var selectedAccountId by remember { mutableStateOf<Long?>(null) }
     var incomeToDelete by remember { mutableStateOf<FixedIncome?>(null) }
 
     val active = fixedIncomes.filter { !it.isDeleted }.sortedByDescending { it.amount }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(t("مدیریت درآمدهای ثابت", "Manage Fixed Incomes"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 450.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+    ScrollableFormDialog(
+        title = t("مدیریت درآمدهای ثابت", "Manage fixed incomes"),
+        closeLabel = t("بستن", "Close"),
+        onDismiss = onDismiss
+    ) {
+        item(key = "income_fields") {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { showForm = !showForm },
                     modifier = Modifier.fillMaxWidth()
@@ -87,7 +86,7 @@ fun ManageFixedIncomesDialog(
                         ) {
                             OutlinedTextField(
                                 value = title, onValueChange = { title = it },
-                                label = { Text(t("عنوان (مثلاً اجاره مطب)", "Title (e.g. Clinic Rent)")) },
+                                label = { SingleLineText(t("عنوان درآمد", "Income title")) },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true
                             )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -98,7 +97,7 @@ fun ManageFixedIncomesDialog(
                                 )
                                 OutlinedTextField(
                                     value = dayStr, onValueChange = { dayStr = it.filter(Char::isDigit).take(2) },
-                                    label = { Text(t("روز ماه", "Day")) },
+                                    label = { SingleLineText(t("روز ماه", "Day")) },
                                     modifier = Modifier.weight(1f), singleLine = true
                                 )
                             }
@@ -144,55 +143,49 @@ fun ManageFixedIncomesDialog(
                         }
                     }
                 }
-
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f, fill = false)) {
-                    if (active.isEmpty()) {
-                        item {
-                            Text(
-                                text = t("هنوز درآمد ثابتی تعریف نشده است.", "No fixed incomes yet."),
-                                fontSize = 11.sp,
-                                color = Color.Gray,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
-                        }
+            }
+        }
+        if (active.isEmpty()) {
+            item {
+                Text(
+                    text = t("هنوز درآمد ثابتی تعریف نشده است.", "No fixed incomes yet."),
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+        }
+        items(active, key = { it.id }) { income ->
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(income.title, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(
+                            text = t(
+                                "روز ${income.dayOfMonth} هر ماه${if (income.bankAccountName.isNotBlank()) " — ${income.bankAccountName}" else ""}",
+                                "Day ${income.dayOfMonth} of each month"
+                            ),
+                            fontSize = 9.5.sp,
+                            color = Color.Gray
+                        )
                     }
-                    items(active, key = { it.id }) { income ->
-                        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(income.title, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    Text(
-                                        text = t(
-                                            "روز ${income.dayOfMonth} هر ماه${if (income.bankAccountName.isNotBlank()) " — ${income.bankAccountName}" else ""}",
-                                            "Day ${income.dayOfMonth} of each month"
-                                        ),
-                                        fontSize = 9.5.sp,
-                                        color = Color.Gray
-                                    )
-                                }
-                                Text(
-                                    text = "${formatAmount(income.amount)} $currency",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 12.sp,
-                                    color = Color(0xFF2E7D32)
-                                )
-                                IconButton(onClick = { incomeToDelete = income }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                        }
+                    Text(
+                        text = "${formatAmount(income.amount)} $currency",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp,
+                        color = Color(0xFF2E7D32)
+                    )
+                    IconButton(onClick = { incomeToDelete = income }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(t("بستن", "Close")) }
         }
-    )
+    }
 
     if (incomeToDelete != null) {
         AlertDialog(
@@ -230,17 +223,19 @@ fun ManageSubAccountsDialog(
 
     fun t(fa: String, en: String) = if (isPersian) fa else en
 
-    var showForm by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("EXPENSE") }
-    var parentName by remember { mutableStateOf("") }
-    var grandParentName by remember { mutableStateOf("") }
+    var showForm by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf("EXPENSE") }
+    var parentName by rememberSaveable { mutableStateOf("") }
+    var grandParentName by rememberSaveable { mutableStateOf("") }
     // برای «اشخاص»: مبلغ اولیه + اولویت + ستاره (همان دادهٔ واحدِ بخش اشخاص)
-    var openingStr by remember { mutableStateOf("") }
-    var priorityStr by remember { mutableStateOf("") }
-    var starred by remember { mutableStateOf(false) }
+    var openingStr by rememberSaveable { mutableStateOf("") }
+    var priorityStr by rememberSaveable { mutableStateOf("") }
+    var starred by rememberSaveable { mutableStateOf(false) }
     var subToEdit by remember { mutableStateOf<PersonalSubAccount?>(null) }
     var subToDelete by remember { mutableStateOf<PersonalSubAccount?>(null) }
+    var chartSaving by remember { mutableStateOf(false) }
+    var chartSaveFailed by remember { mutableStateOf(false) }
     // حافظهٔ وضعیتِ باز/بستهٔ هر گره در درخت (کلید = نام سرشاخه/شاخه). با
     // rememberSaveable بین چرخش صفحه و باز/بست دیالوگ حفظ می‌شود.
     val expandedNodes = rememberSaveable(saver = androidx.compose.runtime.saveable.listSaver(
@@ -248,19 +243,21 @@ fun ManageSubAccountsDialog(
     )) { mutableStateListOf<String>() }
     fun toggleNode(key: String) { if (key in expandedNodes) expandedNodes.remove(key) else expandedNodes.add(key) }
 
+    LaunchedEffect(showForm, subToEdit?.id) { chartSaveFailed = false }
+
     val active = remember(subAccounts) {
         // Deduplicate by (category|parent|name) so repeated headings never appear in the list,
         // even if leftover duplicates from older builds are still in the local database.
         subAccounts
             .filter { !it.isDeleted }
-            .distinctBy { "${it.category.trim()}|${it.parentName.trim()}|${it.name.trim()}" }
+            .distinctBy { listOf(it.category.trim(), it.grandParentName.trim(), it.parentName.trim(), it.name.trim()) }
             .sortedBy { it.name }
     }
-    val availableParents = remember(subAccounts) {
-        subAccounts.map { it.parentName.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    val availableParents = remember(active) {
+        active.map { it.parentName.trim() }.filter { it.isNotBlank() }.distinct().sorted()
     }
-    val availableGrandParents = remember(subAccounts) {
-        subAccounts.map { it.grandParentName.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    val availableGrandParents = remember(active) {
+        active.map { it.grandParentName.trim() }.filter { it.isNotBlank() }.distinct().sorted()
     }
     val persons = remember(subAccounts) {
         subAccounts.filter { !it.isDeleted && it.category == com.example.data.PERSONS_CATEGORY }
@@ -277,16 +274,178 @@ fun ManageSubAccountsDialog(
         map
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(t("مدیریت سرفصل‌های شخصی (سرفصل حساب ▸ حساب ▸ زیرحساب)", "Manage personal chart of accounts"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    val listState = rememberLazyListState()
+    LaunchedEffect(showForm, subToEdit?.id) {
+        if (showForm) listState.scrollToItem(0)
+    }
+
+    fun categoryLabel(c: String) = when (c) {
+        "EXPENSE" -> t("هزینه", "Expense"); "INCOME" -> t("درآمد", "Income")
+        "DRAW" -> t("برداشت", "Draw"); "ASSET" -> t("دارایی", "Asset")
+        "DEBT" -> t("بدهی", "Debt"); "CAPITAL" -> t("سرمایه", "Capital")
+        "PERSONS" -> t("اشخاص", "Persons"); else -> c
+    }
+
+    // ساختار استاندارد حسابداری: سرفصل حساب (root) ▸ حساب (branch) ▸ زیرحساب (leaf).
+    // به‌درخواست کاربر: سطرِ «(بدون سرشاخه)» حذف شد — حساب‌های بدونِ سرفصل
+    // خودشان در سطح اول (به‌عنوان حسابِ مستقل) باز می‌شوند و زیرحساب‌های بدونِ
+    // حساب هم مستقیم به‌صورت برگِ سطح اول دیده می‌شوند؛ هیچ سطرِ شبه‌گروهی
+    // نمایش داده نمی‌شود. اشخاص هم از درخت جدا و در بخش اختصاصیِ انتهای
+    // لیست می‌آیند.
+    val nonPersons = remember(active) { active.filter { it.category != com.example.data.PERSONS_CATEGORY } }
+    val tree = remember(nonPersons) {
+        nonPersons.groupBy { it.grandParentName.trim() }
+            .toSortedMap(compareBy { it })
+            .mapValues { (_, branchList) ->
+                branchList.groupBy { it.parentName.trim() }
+                    .toSortedMap(compareBy { it })
+            }
+    }
+    val rootedTree = remember(tree) { tree.filterKeys { it.isNotBlank() } }
+    val rootlessBranches = remember(tree) { tree[""].orEmpty().filterKeys { it.isNotBlank() } }
+    val rootlessLeaves = remember(tree) { tree[""].orEmpty()[""].orEmpty() }
+
+    val miscName = t("سایر / متفرقه", "Other / Misc")
+    fun dominantCategory(leaves: List<PersonalSubAccount>): String =
+        leaves.groupBy { it.category }.maxByOrNull { (_, v) -> v.size }?.key ?: "EXPENSE"
+
+    /** سطر پایانیِ «سایر / متفرقه» — با لمس، زیرحسابِ واقعیِ هم‌نام در همان حساب ساخته می‌شود. */
+    @Composable
+    fun MiscRow(branch: String, grand: String, leaves: List<PersonalSubAccount>, indent: Int) {
+        if (leaves.any { it.name.trim() == miscName }) return
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = (indent * 14).dp)
+                .clickable {
+                    viewModel.addPersonalSubAccount(miscName, dominantCategory(leaves), branch, grandParentName = grand)
+                },
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Icon(Icons.Default.MoreHoriz, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(14.dp))
+                Text(t("سایر / متفرقه", "Other / Misc"), fontSize = 11.sp, color = Color.Gray, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+            }
+        }
+    }
+
+    /** سطر پایانیِ «＋ اضافه کردن» — فرمِ افزودن را برای همان حساب پیش‌پر می‌کند. */
+    @Composable
+    fun AddToBranchRow(branch: String, grand: String, leaves: List<PersonalSubAccount>, indent: Int) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = (indent * 14).dp)
+                .clickable {
+                    subToEdit = null
+                    parentName = branch
+                    grandParentName = grand
+                    category = dominantCategory(leaves)
+                    name = ""
+                    openingStr = ""; priorityStr = ""; starred = false
+                    showForm = true
+                },
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                Text(t("افزودن زیرحساب به همین حساب", "Add sub-account to this account"), fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    @Composable
+    fun LeafRow(sub: PersonalSubAccount, indent: Int) {
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(start = (indent * 14).dp),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(sub.name, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(t("دسته: ", "Category: ") + categoryLabel(sub.category), fontSize = 9.sp, color = Color.Gray)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(
+                        onClick = { viewModel.updatePersonalSubAccount(sub.copy(isQuickSelect = !sub.isQuickSelect)) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            if (sub.isQuickSelect) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = t("اولویت پیشنهادی", "Priority"),
+                            tint = if (sub.isQuickSelect) Color(0xFFF9A825) else Color.Gray,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            subToEdit = sub
+                            name = sub.name
+                            category = sub.category
+                            parentName = sub.parentName
+                            grandParentName = sub.grandParentName
+                            openingStr = if (sub.openingBalance > 0L) formatAmount(sub.openingBalance) else ""
+                            priorityStr = if (sub.priority > 0) sub.priority.toString() else ""
+                            starred = sub.isQuickSelect
+                            showForm = true
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) { Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp)) }
+                    IconButton(onClick = { subToDelete = sub }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun NodeHeader(label: String, count: Int, expanded: Boolean, indent: Int, onToggle: () -> Unit) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(start = (indent * 14).dp),
+            shape = RoundedCornerShape(10.dp),
+            color = if (indent == 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+            else MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
+            onClick = onToggle
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowLeft,
+                    contentDescription = null, modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("(${if (isPersian) com.example.util.PersianNumberFormatter.toPersianDigits(count.toString()) else count})", fontSize = 10.sp, color = Color.Gray)
+            }
+        }
+    }
+
+    ScrollableFormDialog(
+        title = t("سرفصل‌های حساب شخصی", "Personal chart of accounts"),
+        closeLabel = t("بستن", "Close"),
+        onDismiss = onDismiss,
+        state = listState
+    ) {
+        item(key = "chart_fields") {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
                         subToEdit = null
@@ -296,11 +455,12 @@ fun ManageSubAccountsDialog(
                         openingStr = ""; priorityStr = ""; starred = false
                         showForm = !showForm
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !chartSaving
                 ) {
                     Icon(if (showForm) Icons.Default.Close else Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (showForm) t("بستن فرم", "Close Form") else t("افزودن زیرحساب", "Add sub-account"), fontWeight = FontWeight.Bold)
+                    SingleLineText(if (showForm) t("بستن فرم", "Close Form") else t("افزودن زیرحساب", "Add sub-account"), fontWeight = FontWeight.Bold)
                 }
 
                 if (showForm) {
@@ -326,12 +486,12 @@ fun ManageSubAccountsDialog(
                             )
                             OutlinedTextField(
                                 value = name, onValueChange = { name = it },
-                                label = { Text(t("نام زیرحساب (سطح آخر، مثلاً هزینه خانه)", "Sub-account name (leaf, e.g. Home)")) },
+                                label = { SingleLineText(t("نام زیرحساب", "Sub-account name")) },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true
                             )
                             OutlinedTextField(
                                 value = parentName, onValueChange = { parentName = it },
-                                label = { Text(t("حساب (والد، اختیاری)", "Account (parent, optional)")) },
+                                label = { SingleLineText(t("حساب (اختیاری)", "Account (optional)")) },
                                 placeholder = { Text(t("مثلاً: هزینه‌های عمومی", "e.g. General Expenses")) },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true
                             )
@@ -341,17 +501,17 @@ fun ManageSubAccountsDialog(
                                     modifier = Modifier.fillMaxWidth().horizontalScrollCompat2(),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    availableParents.take(6).forEach { p ->
+                                    availableParents.forEach { p ->
                                         SuggestionChip(
                                             onClick = { parentName = p },
-                                            label = { Text(p, fontSize = 9.5.sp) }
+                                            label = { SingleLineText(p, fontSize = 11.sp) }
                                         )
                                     }
                                 }
                             }
                             OutlinedTextField(
                                 value = grandParentName, onValueChange = { grandParentName = it },
-                                label = { Text(t("سرفصل حساب (سطح ریشه، اختیاری)", "Account heading (root, optional)")) },
+                                label = { SingleLineText(t("سرفصل (اختیاری)", "Heading (optional)")) },
                                 placeholder = { Text(t("مثلاً: هزینه‌ها", "e.g. Expenses")) },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true
                             )
@@ -361,10 +521,10 @@ fun ManageSubAccountsDialog(
                                     modifier = Modifier.fillMaxWidth().horizontalScrollCompat2(),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    availableGrandParents.take(6).forEach { gp ->
+                                    availableGrandParents.forEach { gp ->
                                         SuggestionChip(
                                             onClick = { grandParentName = gp },
-                                            label = { Text(gp, fontSize = 9.5.sp) }
+                                            label = { SingleLineText(gp, fontSize = 11.sp) }
                                         )
                                     }
                                 }
@@ -383,7 +543,7 @@ fun ManageSubAccountsDialog(
                                     FilterChip(
                                         selected = category == key,
                                         onClick = { category = key },
-                                        label = { Text(labelTxt, fontSize = 10.sp) }
+                                        label = { SingleLineText(labelTxt, fontSize = 11.sp) }
                                     )
                                 }
                             }
@@ -399,7 +559,7 @@ fun ManageSubAccountsDialog(
                                 OutlinedTextField(
                                     value = priorityStr,
                                     onValueChange = { priorityStr = it.filter(Char::isDigit).take(3) },
-                                    label = { Text(t("شمارهٔ اولویت (کوچک‌تر = اول لیست‌ها)", "Priority (lower = first)"), fontSize = 10.sp) },
+                                    label = { SingleLineText(t("اولویت نمایش", "Display priority")) },
                                     modifier = Modifier.fillMaxWidth(), singleLine = true
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -414,348 +574,189 @@ fun ManageSubAccountsDialog(
                                     Text(t("ستاره‌دار — در تراکنش‌ها اول لیست ظاهر می‌شود", "Starred — appears first in transaction pickers"), fontSize = 10.sp, color = Color.Gray)
                                 }
                             }
+                            if (chartSaveFailed) {
+                                Text(
+                                    t("ثبت زیرحساب انجام نشد. ورودی‌ها و مجوز را بررسی کنید.", "Could not save the sub-account. Check the fields and permissions."),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                             Button(
                                 onClick = {
-                                    if (name.isNotBlank()) {
-                                        val opening = com.example.ui.components.parseGroupedAmount(openingStr)
-                                        val priority = priorityStr.toIntOrNull() ?: 0
-                                        if (subToEdit == null) {
-                                            if (category == "PERSONS") {
-                                                // اشخاص: همان رکورد واحد PERSONS (دیده‌شده در «حساب اشخاص»)
-                                                viewModel.updatePersonalSubAccount(
-                                                    PersonalSubAccount(
-                                                        name = name.trim(), category = "PERSONS",
-                                                        parentName = parentName.trim(), grandParentName = grandParentName.trim(),
-                                                        ledgerSide = "NONE", openingBalance = opening, priority = priority,
-                                                        isQuickSelect = starred
-                                                    )
-                                                )
-                                            } else {
-                                                viewModel.addPersonalSubAccount(name.trim(), category, parentName.trim(), grandParentName = grandParentName.trim())
-                                            }
+                                    chartSaving = true
+                                    chartSaveFailed = false
+                                    val onSaved: (Boolean) -> Unit = { success ->
+                                        chartSaving = false
+                                        if (success) {
+                                            name = ""
+                                            parentName = ""
+                                            grandParentName = ""
+                                            openingStr = ""
+                                            priorityStr = ""
+                                            starred = false
+                                            subToEdit = null
+                                            showForm = false
                                         } else {
-                                            viewModel.updatePersonalSubAccount(
-                                                subToEdit!!.copy(
-                                                    name = name.trim(), category = category,
-                                                    parentName = parentName.trim(), grandParentName = grandParentName.trim(),
-                                                    openingBalance = if (category == "PERSONS") opening else subToEdit!!.openingBalance,
-                                                    priority = if (category == "PERSONS") priority else subToEdit!!.priority,
-                                                    isQuickSelect = if (category == "PERSONS") starred else subToEdit!!.isQuickSelect
-                                                )
-                                            )
+                                            chartSaveFailed = true
                                         }
-                                        name = ""
-                                        parentName = ""
-                                        grandParentName = ""
-                                        openingStr = ""; priorityStr = ""; starred = false
-                                        subToEdit = null
-                                        showForm = false
+                                    }
+                                    val existing = subToEdit
+                                    if (existing == null && category != "PERSONS") {
+                                        viewModel.addPersonalSubAccount(
+                                            name.trim(), category, parentName.trim(),
+                                            grandParentName = grandParentName.trim(), onResult = onSaved
+                                        )
+                                    } else {
+                                        val draft = (existing ?: PersonalSubAccount(name = "", category = category)).copy(
+                                            name = name.trim(), category = category,
+                                            parentName = parentName.trim(), grandParentName = grandParentName.trim(),
+                                            openingBalance = if (category == "PERSONS") {
+                                                com.example.ui.components.parseGroupedAmount(openingStr)
+                                            } else {
+                                                existing?.openingBalance ?: 0L
+                                            },
+                                            priority = if (category == "PERSONS") priorityStr.toIntOrNull() ?: 0 else existing?.priority ?: 0,
+                                            isQuickSelect = if (category == "PERSONS") starred else existing?.isQuickSelect ?: false
+                                        )
+                                        if (category == "PERSONS" && (existing == null || existing.category == "PERSONS")) {
+                                            viewModel.savePersonProfile(com.example.data.PersonProfile.fromSubAccount(draft), onSaved)
+                                        } else {
+                                            viewModel.updatePersonalSubAccount(draft, onSaved)
+                                        }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                enabled = name.isNotBlank()
+                                enabled = name.isNotBlank() && !chartSaving
                             ) {
-                                Text(
-                                    if (subToEdit != null) t("ذخیره تغییرات و لینک", "Save Changes & Link") else t("ثبت زیرحساب", "Save"),
+                                SingleLineText(
+                                    if (subToEdit != null) t("ذخیرهٔ تغییرات", "Save changes") else t("ثبت زیرحساب", "Save"),
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         }
                     }
                 }
-
+            }
+        }
+        if (active.isEmpty()) {
+            item {
                 Text(
-                    text = t(
-                        "درختِ کرکره‌ای با اصطلاحات استاندارد حسابداری: «سرفصل حساب ▸ حساب ▸ زیرحساب»؛ فقط زیرحساب‌ها در تراکنش‌ها شرکت می‌کنند. هر حساب در انتها سطرِ «سایر / متفرقه» و «افزودن» دارد و حساب‌های اشخاص (بستانکار/بدهکار) در انتهای لیست، هم‌بسته با بخش «حساب اشخاص» مدیریت می‌شوند.",
-                        "Collapsible tree with standard accounting terms: Heading ▸ Account ▸ Sub-account; only sub-accounts join transactions. Each account ends with an \"Other/Misc\" row and an add row; person accounts (creditor/debtor) are managed at the end, unified with the Persons section."
-                    ),
-                    fontSize = 9.5.sp,
-                    color = Color.Gray
+                    text = t("هنوز زیرحسابی تعریف نشده است.", "No sub-accounts yet."),
+                    fontSize = 11.sp, color = Color.Gray,
+                    modifier = Modifier.padding(vertical = 8.dp)
                 )
-
-                fun categoryLabel(c: String) = when (c) {
-                    "EXPENSE" -> t("هزینه", "Expense"); "INCOME" -> t("درآمد", "Income")
-                    "DRAW" -> t("برداشت", "Draw"); "ASSET" -> t("دارایی", "Asset")
-                    "DEBT" -> t("بدهی", "Debt"); "CAPITAL" -> t("سرمایه", "Capital")
-                    "PERSONS" -> t("اشخاص", "Persons"); else -> c
-                }
-
-                // ساختار استاندارد حسابداری: سرفصل حساب (root) ▸ حساب (branch) ▸ زیرحساب (leaf).
-                // به‌درخواست کاربر: سطرِ «(بدون سرشاخه)» حذف شد — حساب‌های بدونِ سرفصل
-                // خودشان در سطح اول (به‌عنوان حسابِ مستقل) باز می‌شوند و زیرحساب‌های بدونِ
-                // حساب هم مستقیم به‌صورت برگِ سطح اول دیده می‌شوند؛ هیچ سطرِ شبه‌گروهی
-                // نمایش داده نمی‌شود. اشخاص هم از درخت جدا و در بخش اختصاصیِ انتهای
-                // لیست می‌آیند.
-                val nonPersons = remember(active) { active.filter { it.category != com.example.data.PERSONS_CATEGORY } }
-                val tree = remember(nonPersons) {
-                    nonPersons.groupBy { it.grandParentName.trim() }
-                        .toSortedMap(compareBy { it })
-                        .mapValues { (_, branchList) ->
-                            branchList.groupBy { it.parentName.trim() }
-                                .toSortedMap(compareBy { it })
-                        }
-                }
-                val rootedTree = remember(tree) { tree.filterKeys { it.isNotBlank() } }
-                val rootlessBranches = remember(tree) { tree[""].orEmpty().filterKeys { it.isNotBlank() } }
-                val rootlessLeaves = remember(tree) { tree[""].orEmpty()[""].orEmpty() }
-
-                val miscName = t("سایر / متفرقه", "Other / Misc")
-                fun dominantCategory(leaves: List<PersonalSubAccount>): String =
-                    leaves.groupBy { it.category }.maxByOrNull { (_, v) -> v.size }?.key ?: "EXPENSE"
-
-                /** سطر پایانیِ «سایر / متفرقه» — با لمس، زیرحسابِ واقعیِ هم‌نام در همان حساب ساخته می‌شود. */
-                @Composable
-                fun MiscRow(branch: String, grand: String, leaves: List<PersonalSubAccount>, indent: Int) {
-                    if (leaves.any { it.name.trim() == miscName }) return
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = (indent * 14).dp)
-                            .clickable {
-                                viewModel.addPersonalSubAccount(miscName, dominantCategory(leaves), branch, grandParentName = grand)
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.MoreHoriz, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(14.dp))
-                            Text(t("سایر / متفرقه", "Other / Misc"), fontSize = 11.sp, color = Color.Gray, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
-                        }
-                    }
-                }
-
-                /** سطر پایانیِ «＋ اضافه کردن» — فرمِ افزودن را برای همان حساب پیش‌پر می‌کند. */
-                @Composable
-                fun AddToBranchRow(branch: String, grand: String, leaves: List<PersonalSubAccount>, indent: Int) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = (indent * 14).dp)
-                            .clickable {
-                                subToEdit = null
-                                parentName = branch
-                                grandParentName = grand
-                                category = dominantCategory(leaves)
-                                name = ""
-                                openingStr = ""; priorityStr = ""; starred = false
-                                showForm = true
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                            Text(t("افزودن زیرحساب به همین حساب", "Add sub-account to this account"), fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                @Composable
-                fun LeafRow(sub: PersonalSubAccount, indent: Int) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(start = (indent * 14).dp),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(sub.name, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Text(t("دسته: ", "Category: ") + categoryLabel(sub.category), fontSize = 9.sp, color = Color.Gray)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                IconButton(
-                                    onClick = { viewModel.updatePersonalSubAccount(sub.copy(isQuickSelect = !sub.isQuickSelect)) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        if (sub.isQuickSelect) Icons.Default.Star else Icons.Default.StarBorder,
-                                        contentDescription = t("اولویت پیشنهادی", "Priority"),
-                                        tint = if (sub.isQuickSelect) Color(0xFFF9A825) else Color.Gray,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        subToEdit = sub
-                                        name = sub.name
-                                        category = sub.category
-                                        parentName = sub.parentName
-                                        grandParentName = sub.grandParentName
-                                        openingStr = if (sub.openingBalance > 0L) formatAmount(sub.openingBalance) else ""
-                                        priorityStr = if (sub.priority > 0) sub.priority.toString() else ""
-                                        starred = sub.isQuickSelect
-                                        showForm = true
-                                    },
-                                    modifier = Modifier.size(30.dp)
-                                ) { Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp)) }
-                                IconButton(onClick = { subToDelete = sub }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                @Composable
-                fun NodeHeader(label: String, count: Int, expanded: Boolean, indent: Int, onToggle: () -> Unit) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().padding(start = (indent * 14).dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (indent == 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                        else MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
-                        onClick = onToggle
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowLeft,
-                                contentDescription = null, modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("(${if (isPersian) com.example.util.PersianNumberFormatter.toPersianDigits(count.toString()) else count})", fontSize = 10.sp, color = Color.Gray)
-                        }
-                    }
-                }
-
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f, fill = false)) {
-                    if (active.isEmpty()) {
-                        item {
-                            Text(
-                                text = t("هنوز زیرحسابی تعریف نشده است.", "No sub-accounts yet."),
-                                fontSize = 11.sp, color = Color.Gray,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
-                        }
-                    }
-                    // ۱) سرفصل‌های واقعی (دارای عنوان) ▸ حساب‌ها ▸ زیرحساب‌ها
-                    rootedTree.forEach { (grand, branches) ->
-                        val grandKey = "G:$grand"
-                        val grandCount = branches.values.sumOf { it.size }
-                        val grandExpanded = grandKey in expandedNodes
-                        item(key = grandKey) {
-                            NodeHeader(grand, grandCount, grandExpanded, 0) { toggleNode(grandKey) }
-                        }
-                        if (grandExpanded) {
-                            branches.forEach { (branch, leaves) ->
-                                if (branch.isBlank()) {
-                                    // زیرحساب‌هایی که مستقیم زیرِ سرفصلند (بدون حساب میانی)
-                                    items(leaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 1) }
-                                    item(key = "$grandKey|misc") { MiscRow("", grand, leaves, 1) }
-                                    item(key = "$grandKey|add") { AddToBranchRow("", grand, leaves, 1) }
-                                } else {
-                                    val branchKey = "$grandKey|B:$branch"
-                                    val branchExpanded = branchKey in expandedNodes
-                                    item(key = branchKey) {
-                                        NodeHeader(branch, leaves.size, branchExpanded, 1) { toggleNode(branchKey) }
-                                    }
-                                    if (branchExpanded) {
-                                        items(leaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 2) }
-                                        item(key = "$branchKey|misc") { MiscRow(branch, grand, leaves, 2) }
-                                        item(key = "$branchKey|add") { AddToBranchRow(branch, grand, leaves, 2) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // ۲) حساب‌های بدون سرفصل — به‌جای سطر «(بدون سرشاخه)» خودشان سطح اول‌اند
-                    rootlessBranches.forEach { (branch, leaves) ->
-                        val branchKey = "G:$branch"
+            }
+        }
+        // ۱) سرفصل‌های واقعی (دارای عنوان) ▸ حساب‌ها ▸ زیرحساب‌ها
+        rootedTree.forEach { (grand, branches) ->
+            val grandKey = "G:$grand"
+            val grandCount = branches.values.sumOf { it.size }
+            val grandExpanded = grandKey in expandedNodes
+            item(key = grandKey) {
+                NodeHeader(grand, grandCount, grandExpanded, 0) { toggleNode(grandKey) }
+            }
+            if (grandExpanded) {
+                branches.forEach { (branch, leaves) ->
+                    if (branch.isBlank()) {
+                        // زیرحساب‌هایی که مستقیم زیرِ سرفصلند (بدون حساب میانی)
+                        items(leaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 1) }
+                        item(key = "$grandKey|misc") { MiscRow("", grand, leaves, 1) }
+                        item(key = "$grandKey|add") { AddToBranchRow("", grand, leaves, 1) }
+                    } else {
+                        val branchKey = "$grandKey|B:$branch"
                         val branchExpanded = branchKey in expandedNodes
                         item(key = branchKey) {
-                            NodeHeader(branch, leaves.size, branchExpanded, 0) { toggleNode(branchKey) }
+                            NodeHeader(branch, leaves.size, branchExpanded, 1) { toggleNode(branchKey) }
                         }
                         if (branchExpanded) {
-                            items(leaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 1) }
-                            item(key = "$branchKey|misc") { MiscRow(branch, "", leaves, 1) }
-                            item(key = "$branchKey|add") { AddToBranchRow(branch, "", leaves, 1) }
+                            items(leaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 2) }
+                            item(key = "$branchKey|misc") { MiscRow(branch, grand, leaves, 2) }
+                            item(key = "$branchKey|add") { AddToBranchRow(branch, grand, leaves, 2) }
                         }
                     }
-                    // ۳) زیرحساب‌های بدون حساب و بدون سرفصل — برگِ سطح اول (بدون سطر شبه‌گروه)
-                    items(rootlessLeaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 0) }
+                }
+            }
+        }
+        // ۲) حساب‌های بدون سرفصل — به‌جای سطر «(بدون سرشاخه)» خودشان سطح اول‌اند
+        rootlessBranches.forEach { (branch, leaves) ->
+            val branchKey = "G:$branch"
+            val branchExpanded = branchKey in expandedNodes
+            item(key = branchKey) {
+                NodeHeader(branch, leaves.size, branchExpanded, 0) { toggleNode(branchKey) }
+            }
+            if (branchExpanded) {
+                items(leaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 1) }
+                item(key = "$branchKey|misc") { MiscRow(branch, "", leaves, 1) }
+                item(key = "$branchKey|add") { AddToBranchRow(branch, "", leaves, 1) }
+            }
+        }
+        // ۳) زیرحساب‌های بدون حساب و بدون سرفصل — برگِ سطح اول (بدون سطر شبه‌گروه)
+        items(rootlessLeaves.sortedBy { it.name }, key = { "L:${it.id}" }) { sub -> LeafRow(sub, 0) }
 
-                    // ——— حساب‌های اشخاص به تفکیک بستانکار / بدهکار (مدیریت واحد با «حساب اشخاص») ———
-                    if (persons.isNotEmpty()) {
-                        item(key = "personsHeader") {
-                            Text(
-                                t("حساب‌های اشخاص (بستانکار / بدهکار) — همان دادهٔ واحد بخش «حساب اشخاص»", "Person accounts (creditor / debtor) — same unified data as the Persons section"),
-                                fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        }
-                        listOf(
-                            "CREDITOR" to t("بستانکاران", "Creditors"),
-                            "DEBTOR" to t("بدهکاران", "Debtors"),
-                            "NONE" to t("بدون ماهیت", "Unspecified")
-                        ).forEach { (side, sideLabel) ->
-                            val group = persons.filter { it.ledgerSide == side }
-                            if (group.isNotEmpty()) {
-                                item(key = "personsSide$side") {
-                                    Text(sideLabel, fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+        // ——— حساب‌های اشخاص به تفکیک بستانکار / بدهکار (مدیریت واحد با «حساب اشخاص») ———
+        if (persons.isNotEmpty()) {
+            item(key = "personsHeader") {
+                Text(
+                    t("حساب‌های اشخاص (بستانکار / بدهکار) — همان دادهٔ واحد بخش «حساب اشخاص»", "Person accounts (creditor / debtor) — same unified data as the Persons section"),
+                    fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            listOf(
+                "CREDITOR" to t("بستانکاران", "Creditors"),
+                "DEBTOR" to t("بدهکاران", "Debtors"),
+                "NONE" to t("بدون ماهیت", "Unspecified")
+            ).forEach { (side, sideLabel) ->
+                val group = persons.filter { it.ledgerSide == side }
+                if (group.isNotEmpty()) {
+                    item(key = "personsSide$side") {
+                        Text(sideLabel, fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    items(group.sortedWith(compareByDescending<PersonalSubAccount> { it.isQuickSelect }.thenBy { it.priority }.thenBy { it.name }), key = { "P:${it.id}" }) { person ->
+                        val total = (personDocs[person.name.trim()] ?: 0L) + person.openingBalance
+                        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        if (person.isQuickSelect) Icons.Default.Star else Icons.Default.StarBorder,
+                                        contentDescription = t("ستاره", "Star"),
+                                        tint = if (person.isQuickSelect) Color(0xFFF9A825) else Color.Gray,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clickable { viewModel.updatePersonalSubAccount(person.copy(isQuickSelect = !person.isQuickSelect, updatedAt = System.currentTimeMillis())) }
+                                    )
+                                    Column {
+                                        Text(person.name, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        if (person.parentName.isNotBlank()) Text(person.parentName, fontSize = 9.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
-                                items(group.sortedWith(compareByDescending<PersonalSubAccount> { it.isQuickSelect }.thenBy { it.priority }.thenBy { it.name }), key = { "P:${it.id}" }) { person ->
-                                    val total = (personDocs[person.name.trim()] ?: 0L) + person.openingBalance
-                                    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                                                Icon(
-                                                    if (person.isQuickSelect) Icons.Default.Star else Icons.Default.StarBorder,
-                                                    contentDescription = t("ستاره", "Star"),
-                                                    tint = if (person.isQuickSelect) Color(0xFFF9A825) else Color.Gray,
-                                                    modifier = Modifier
-                                                        .size(20.dp)
-                                                        .clickable { viewModel.updatePersonalSubAccount(person.copy(isQuickSelect = !person.isQuickSelect, updatedAt = System.currentTimeMillis())) }
-                                                )
-                                                Column {
-                                                    Text(person.name, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                    if (person.parentName.isNotBlank()) Text(person.parentName, fontSize = 9.sp, color = MaterialTheme.colorScheme.primary)
-                                                }
-                                            }
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                if (person.priority > 0) {
-                                                    Text(t("اولویت ${person.priority}", "P${person.priority}"), fontSize = 9.sp, color = Color.Gray, modifier = Modifier.padding(end = 4.dp))
-                                                }
-                                                Text(
-                                                    "${formatAmount(total)} ${viewModel.label("currency")}",
-                                                    fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                                    color = if (side == "DEBTOR") MaterialTheme.colorScheme.error else Color(0xFF2E7D32)
-                                                )
-                                                IconButton(onClick = {
-                                                    subToEdit = person
-                                                    name = person.name
-                                                    category = "PERSONS"
-                                                    parentName = person.parentName
-                                                    grandParentName = person.grandParentName
-                                                    openingStr = if (person.openingBalance > 0L) formatAmount(person.openingBalance) else ""
-                                                    priorityStr = if (person.priority > 0) person.priority.toString() else ""
-                                                    starred = person.isQuickSelect
-                                                    showForm = true
-                                                }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(Icons.Default.Edit, contentDescription = t("ویرایش", "Edit"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                                                }
-                                                IconButton(onClick = { subToDelete = person }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(Icons.Default.Delete, contentDescription = t("حذف", "Delete"), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
-                                                }
-                                            }
-                                        }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (person.priority > 0) {
+                                        Text(t("اولویت ${person.priority}", "P${person.priority}"), fontSize = 9.sp, color = Color.Gray, modifier = Modifier.padding(end = 4.dp))
+                                    }
+                                    Text(
+                                        "${formatAmount(total)} ${viewModel.label("currency")}",
+                                        fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                        color = if (side == "DEBTOR") MaterialTheme.colorScheme.error else Color(0xFF2E7D32)
+                                    )
+                                    IconButton(onClick = {
+                                        subToEdit = person
+                                        name = person.name
+                                        category = "PERSONS"
+                                        parentName = person.parentName
+                                        grandParentName = person.grandParentName
+                                        openingStr = if (person.openingBalance > 0L) formatAmount(person.openingBalance) else ""
+                                        priorityStr = if (person.priority > 0) person.priority.toString() else ""
+                                        starred = person.isQuickSelect
+                                        showForm = true
+                                    }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Edit, contentDescription = t("ویرایش", "Edit"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                    }
+                                    IconButton(onClick = { subToDelete = person }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = t("حذف", "Delete"), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
                                     }
                                 }
                             }
@@ -763,11 +764,8 @@ fun ManageSubAccountsDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(t("بستن", "Close")) }
         }
-    )
+    }
 
     if (subToDelete != null) {
         AlertDialog(

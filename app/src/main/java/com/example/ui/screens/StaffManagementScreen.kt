@@ -586,7 +586,12 @@ private fun StaffPermissionsDialog(viewModel: DentalViewModel, staff: StaffMembe
 }
 
 @Composable
-fun StaffSessionButton(viewModel: DentalViewModel, isPersian: Boolean, onUnlocked: () -> Unit = {}) {
+fun StaffSessionButton(
+    viewModel: DentalViewModel,
+    isPersian: Boolean,
+    onUnlocked: () -> Unit = {},
+    compact: Boolean = false
+) {
     val staff by viewModel.allStaffMembers.collectAsStateWithLifecycle()
     val eligible = staff.filter { !it.isDeleted && viewModel.hasStaffPin(it) }
     var show by remember { mutableStateOf(false) }
@@ -594,8 +599,17 @@ fun StaffSessionButton(viewModel: DentalViewModel, isPersian: Boolean, onUnlocke
     var pin by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
     if (eligible.isNotEmpty()) {
-        TextButton(onClick = { show = true; failed = false; pin = ""; selected = null }) {
-            Text(if (isPersian) "ورود پرسنل" else "Staff sign-in")
+        val label = if (isPersian) "ورود پرسنل" else "Staff sign-in"
+        val open: () -> Unit = {
+            show = true
+            failed = false
+            pin = ""
+            selected = null
+        }
+        if (compact) {
+            IconButton(onClick = open) { Icon(Icons.Default.Badge, contentDescription = label) }
+        } else {
+            TextButton(onClick = open) { Text(label, maxLines = 1) }
         }
     }
     if (show) AlertDialog(

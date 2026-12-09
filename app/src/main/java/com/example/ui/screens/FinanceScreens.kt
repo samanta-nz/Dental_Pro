@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.*
 import com.example.ui.DentalViewModel
+import com.example.ui.components.ScrollableFormDialog
+import com.example.ui.components.SingleLineText
+import kotlinx.coroutines.launch
 
 /**
  * صفحه‌های ماژول «بیشتر»: هزینه‌های مطب، تراکنش‌های شخصی، تعمیر و نگهداری تجهیزات.
@@ -1719,32 +1723,38 @@ fun PersonalScreen(viewModel: DentalViewModel) {
         ) {
             Icon(if (showForm) Icons.Default.Close else Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (showForm) t("بستن فرم تراکنش", "Close Form") else t("تراکنش جدید", "New Transaction"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            SingleLineText(if (showForm) t("بستن فرم تراکنش", "Close Form") else t("تراکنش جدید", "New Transaction"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
 
+        SingleLineText(
+            t("تراکنش‌های شخصی", "Personal Transactions"),
+            fontSize = 22.sp,
+            minFontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            scrollIfNeeded = true
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(t("تراکنش‌های شخصی", "Personal Transactions"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    onClick = { showManageSubAccounts = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(t("سرفصل‌ها", "Categories"), fontSize = 11.sp)
-                }
-                OutlinedButton(
-                    onClick = { showPersonsDialog = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(t("حساب اشخاص", "Persons"), fontSize = 11.sp)
-                }
+            OutlinedButton(
+                onClick = { showManageSubAccounts = true },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                SingleLineText(t("سرفصل‌ها", "Categories"), fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = { showPersonsDialog = true },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                SingleLineText(t("حساب اشخاص", "Person accounts"), fontSize = 12.sp)
             }
         }
 
@@ -2511,13 +2521,6 @@ fun MaintenanceScreen(viewModel: DentalViewModel) {
 @Composable
 private fun Modifier.horizontalScrollCompat(): Modifier = this.horizontalScroll(rememberScrollState())
 
-// حساب اشخاص — بخشِ مستقل با افزودنِ شخصِ جدید در انتخاب‌کننده + سوابقِ گزارش‌پذیر.
-// هر تراکنش دو سند دارد: (۱) رکوردِ children_expenses (مبنای گزارش) و (۲) تراکنشِ
-// شخصیِ «حساب اشخاص: نام». سندهای هم‌مبلغِ هم‌تاریخ برای جلوگیری از دوباره‌شماری تجمیع می‌شوند.
-private const val PERSON_TX_PREFIX = "حساب اشخاص: "
-
-private data class PersonLedgerRecord(val date: Long, val description: String, val amount: Long)
-
 @Composable
 fun PersonsAccountsDialog(
     viewModel: DentalViewModel,
@@ -2533,50 +2536,31 @@ fun PersonsAccountsDialog(
     fun t(fa: String, en: String) = if (isPersian) fa else en
 
     // ——— فرم ثبت شخص: نام، نام خانوادگی، عنوان و ماهیت ———
-    var newFirstName by remember { mutableStateOf("") }
-    var newLastName by remember { mutableStateOf("") }
-    var newTitle by remember { mutableStateOf("") }
-    var newNature by remember { mutableStateOf(PersonNature.DEBTOR) }
+    var newFirstName by rememberSaveable { mutableStateOf("") }
+    var newLastName by rememberSaveable { mutableStateOf("") }
+    var newTitle by rememberSaveable { mutableStateOf("") }
+    var newNature by rememberSaveable { mutableStateOf(PersonNature.DEBTOR) }
     // مبلغ اولیه (افتتاحیه) + ستاره + شمارهٔ اولویت — طبق درخواست کاربر
-    var newOpeningStr by remember { mutableStateOf("") }
-    var newPriorityStr by remember { mutableStateOf("") }
-    var newStarred by remember { mutableStateOf(false) }
-    var editingPersonId by remember { mutableStateOf(0L) }
+    var newOpeningStr by rememberSaveable { mutableStateOf("") }
+    var newPriorityStr by rememberSaveable { mutableStateOf("") }
+    var newStarred by rememberSaveable { mutableStateOf(false) }
+    var editingPersonId by rememberSaveable { mutableStateOf(0L) }
 
     var justAdded by remember { mutableStateOf<String?>(null) }
     var selectedPerson by remember { mutableStateOf<String?>(null) }
 
+    var savingPerson by remember { mutableStateOf(false) }
+    var personSaveFailed by remember { mutableStateOf(false) }
+
     fun resetPersonForm() {
+        personSaveFailed = false
         newFirstName = ""; newLastName = ""; newTitle = ""
         newNature = PersonNature.DEBTOR; editingPersonId = 0L
         newOpeningStr = ""; newPriorityStr = ""; newStarred = false
     }
 
-    // جریات هر شخص — سندهای یکتا و مرتب‌شده بر اساس تاریخ
-    val personRecords: Map<String, List<PersonLedgerRecord>> = remember(childrenExpenses, personalTransactions) {
-        val map = LinkedHashMap<String, MutableList<PersonLedgerRecord>>()
-        val seen = mutableSetOf<String>()
-        fun put(person: String, r: PersonLedgerRecord) {
-            val key = "${com.example.util.PersianCalendarHelper.jalaliKeyOf(r.date)}|${r.amount}|${r.description}"
-            if (seen.add(key)) {
-                map.getOrPut(person) { mutableListOf() }.add(r)
-            }
-        }
-        childrenExpenses
-            .filter { !it.isDeleted && it.childName.isNotBlank() }
-            .forEach { e ->
-                put(e.childName.trim(), PersonLedgerRecord(e.date, e.title.trim().ifBlank { t("برداشت بانکی", "Bank withdrawal") }, e.amount))
-            }
-        personalTransactions
-            .filter { !it.isDeleted && it.subAccountName.startsWith(PERSON_TX_PREFIX) }
-            .forEach { tx ->
-                val person = tx.subAccountName.removePrefix(PERSON_TX_PREFIX).trim()
-                if (person.isBlank()) return@forEach
-                val rawDesc = tx.description.trim()
-                val desc = rawDesc.substringBefore(" — $person").trim().ifBlank { t("برداشت بانکی", "Bank withdrawal") }
-                put(person, PersonLedgerRecord(tx.date, desc, tx.amount))
-            }
-        map.mapValues { entry -> entry.value.sortedBy { it.date } }
+    val personRecords = remember(childrenExpenses, personalTransactions, isPersian) {
+        buildPersonDocRows(childrenExpenses, personalTransactions, isPersian)
     }
 
     // لیست اشخاص: پرونده‌های ثبت‌شده + نام‌های قدیمی تنظیمات + سوابق تراکنش‌ها
@@ -2596,24 +2580,23 @@ fun PersonsAccountsDialog(
             )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Default.People, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                Text(t("حساب اشخاص", "Person Accounts"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val currentPerson = selectedPerson
-                if (currentPerson == null) {
-                    // ——— فرم ثبت/ویرایش شخص: نام، نام خانوادگی، عنوان، ماهیت ———
+    val formState = rememberLazyListState()
+    val ledgerState = rememberLazyListState()
+    val dialogScope = rememberCoroutineScope()
+    val currentPerson = selectedPerson
+    LaunchedEffect(currentPerson) {
+        if (currentPerson != null) ledgerState.scrollToItem(0)
+    }
+    ScrollableFormDialog(
+        title = t("حساب اشخاص", "Person accounts"),
+        closeLabel = if (currentPerson == null) t("بستن", "Close") else t("بازگشت", "Back"),
+        onDismiss = { if (currentPerson == null) onDismiss() else selectedPerson = null },
+        state = if (currentPerson == null) formState else ledgerState,
+        icon = Icons.Default.People
+    ) {
+        if (currentPerson == null) {
+            item(key = "person_fields") {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
@@ -2637,7 +2620,7 @@ fun PersonsAccountsDialog(
                                 OutlinedTextField(
                                     value = newFirstName,
                                     onValueChange = { newFirstName = it },
-                                    label = { Text(t("نام", "First name"), fontSize = 10.sp) },
+                                    label = { SingleLineText(t("نام", "First name")) },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
                                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
@@ -2645,7 +2628,7 @@ fun PersonsAccountsDialog(
                                 OutlinedTextField(
                                     value = newLastName,
                                     onValueChange = { newLastName = it },
-                                    label = { Text(t("نام خانوادگی", "Last name"), fontSize = 10.sp) },
+                                    label = { SingleLineText(t("نام خانوادگی", "Last name")) },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
                                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
@@ -2654,7 +2637,7 @@ fun PersonsAccountsDialog(
                             OutlinedTextField(
                                 value = newTitle,
                                 onValueChange = { newTitle = it },
-                                label = { Text(t("عنوان شخص (مثلاً تأمین‌کننده، همکار)", "Person title"), fontSize = 10.sp) },
+                                label = { SingleLineText(t("عنوان شخص", "Person title")) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
@@ -2672,7 +2655,7 @@ fun PersonsAccountsDialog(
                                         selected = isSel,
                                         onClick = { newNature = nature },
                                         label = {
-                                            Text(
+                                            SingleLineText(
                                                 if (nature == PersonNature.NONE) t("عضو خانواده", "Family") else nature.label(isPersian),
                                                 fontSize = 10.5.sp,
                                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
@@ -2700,7 +2683,7 @@ fun PersonsAccountsDialog(
                             OutlinedTextField(
                                 value = newPriorityStr,
                                 onValueChange = { newPriorityStr = it.filter(Char::isDigit).take(3) },
-                                label = { Text(t("شمارهٔ اولویت (کوچک‌تر = اول لیست‌ها)", "Priority (lower = first)"), fontSize = 10.sp) },
+                                label = { SingleLineText(t("اولویت نمایش", "Display priority")) },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true
                             )
                             Row(
@@ -2734,12 +2717,20 @@ fun PersonsAccountsDialog(
                                             isStarred = newStarred
                                         )
                                         if (profile.fullName.isNotBlank()) {
-                                            viewModel.savePersonProfile(profile)
-                                            justAdded = profile.fullName
-                                            resetPersonForm()
+                                            savingPerson = true
+                                            personSaveFailed = false
+                                            viewModel.savePersonProfile(profile) { saved ->
+                                                savingPerson = false
+                                                if (saved) {
+                                                    justAdded = profile.fullName
+                                                    resetPersonForm()
+                                                } else {
+                                                    personSaveFailed = true
+                                                }
+                                            }
                                         }
                                     },
-                                    enabled = newFirstName.isNotBlank() || newLastName.isNotBlank(),
+                                    enabled = !savingPerson && (newFirstName.isNotBlank() || newLastName.isNotBlank()),
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(vertical = 6.dp)
@@ -2763,9 +2754,15 @@ fun PersonsAccountsDialog(
                             }
                         }
                     }
+                    if (personSaveFailed) {
+                        Text(
+                            t("ثبت شخص انجام نشد. مجوز و نام را بررسی کنید.", "Could not save this person. Check permissions and name."),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     justAdded?.let { name ->
                         Text(
-                            text = t("✅ شخص «$name» به حساب اشخاص اضافه شد.", "✅ Person \"$name\" added."),
+                            text = t("شخص «$name» به حساب اشخاص اضافه شد.", "Person \"$name\" added."),
                             fontSize = 10.5.sp,
                             color = Color(0xFF2E7D32),
                             fontWeight = FontWeight.Bold
@@ -2776,227 +2773,196 @@ fun PersonsAccountsDialog(
                         fontSize = 10.5.sp,
                         color = Color.Gray
                     )
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f, fill = false)) {
-                        if (personNames.isEmpty()) {
-                            item {
-                                Text(
-                                    text = t("هنوز شخصي ثبت نشده است؛ نام شخص جدید را در فیلد بالا وارد کنید.", "No persons yet; type a new person name above."),
-                                    fontSize = 11.sp,
-                                    color = Color.Gray,
-                                    modifier = Modifier.padding(vertical = 8.dp)
-                                )
-                            }
-                        }
-                        // به‌درخواست کاربر: لیست در سه بخش — بدهکاران، بستانکاران، اعضای خانواده.
-                        fun natureOfPerson(name: String): PersonNature {
-                            val p = personProfiles.firstOrNull { it.fullName.equals(name, ignoreCase = true) }
-                            return when (p?.nature) {
-                                PersonNature.NONE -> PersonNature.NONE
-                                PersonNature.CREDITOR -> PersonNature.CREDITOR
-                                PersonNature.DEBTOR -> PersonNature.DEBTOR
-                                else -> {
-                                    val tot = personRecords[name].orEmpty().sumOf { it.amount } + (p?.openingBalance ?: 0L)
-                                    if (tot > 0L) PersonNature.CREDITOR else PersonNature.DEBTOR
-                                }
-                            }
-                        }
-                        listOf(
-                            Triple(t("بدهکاران", "Debtors"), PersonNature.DEBTOR, Color(0xFFC62828)),
-                            Triple(t("بستانکاران", "Creditors"), PersonNature.CREDITOR, Color(0xFF2E7D32)),
-                            Triple(t("اعضای خانواده", "Family members"), PersonNature.NONE, Color(0xFF1565C0))
-                        ).forEach { (secTitle, secNature, secColor) ->
-                            val secNames = personNames.filter { natureOfPerson(it) == secNature }
-                            if (secNames.isEmpty() && personNames.isEmpty()) return@forEach
-                            item(key = "psec-$secTitle") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                                ) {
-                                    Text(secTitle, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = secColor)
-                                    Text(
-                                        if (isPersian) "«${secNames.size} نفر»" else "(${secNames.size})",
-                                        fontSize = 9.5.sp, color = Color.Gray
-                                    )
-                                }
-                            }
-                            items(secNames, key = { "psec-$secTitle-$it" }) { person ->
-                            val recs = personRecords[person].orEmpty()
-                            // پروندهٔ شخص (عنوان و ماهیت) — اگر شخص فقط از سوابق قدیمی
-                            // آمده باشد، پرونده‌ای ندارد و مقادیر خالی می‌مانند.
-                            val profile = personProfiles.firstOrNull {
-                                it.fullName.equals(person, ignoreCase = true)
-                            }
-                            val total = recs.sumOf { it.amount } + (profile?.openingBalance ?: 0L)
-                            val natureColor = when (profile?.nature) {
-                                PersonNature.CREDITOR -> Color(0xFF2E7D32)
-                                PersonNature.DEBTOR -> MaterialTheme.colorScheme.error
-                                else -> Color.Gray
-                            }
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().clickable { selectedPerson = person },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // طبق درخواست: در حالت بسته فقط عنوان (نام) شخص نشان داده می‌شود
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        if (profile?.isStarred == true) {
-                                            Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFF9A825), modifier = Modifier.size(14.dp))
-                                        }
-                                        Text(person, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "${formatAmount(total)} $currency",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 12.sp,
-                                            color = natureColor
-                                        )
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                onClick = {
-                                                    val p = profile ?: PersonProfile.fromLegacyName(person)
-                                                    newFirstName = p.firstName
-                                                    newLastName = p.lastName
-                                                    newTitle = p.title
-                                                    newNature = p.nature
-                                                    newOpeningStr = if (p.openingBalance > 0L) formatAmount(p.openingBalance) else ""
-                                                    newPriorityStr = if (p.priority > 0) p.priority.toString() else ""
-                                                    newStarred = p.isStarred
-                                                    editingPersonId = p.id
-                                                },
-                                                modifier = Modifier.size(26.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Edit,
-                                                    contentDescription = t("ویرایش", "Edit"),
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                            Icon(Icons.Default.ChevronLeft, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        }
-                    }
-                } else {
-                    // ——— ریز حساب شخص انتخاب‌شده (سوابق مستند) ———
-                    val recs = personRecords[currentPerson].orEmpty()
-                    val currentProfile = personProfiles.firstOrNull {
-                        it.fullName.equals(currentPerson, ignoreCase = true)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconButton(onClick = { selectedPerson = null }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        }
-                        Column {
-                            Text("👤 $currentPerson", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            val subtitle = listOfNotNull(
-                                currentProfile?.title?.takeIf { it.isNotBlank() },
-                                currentProfile?.nature?.let { n ->
-                                    if (n == PersonNature.NONE) t("عضو خانواده — هزینه", "Family member — expense")
-                                    else n.label(isPersian)
-                                }
-                            ).joinToString(" • ")
-                            if (subtitle.isNotBlank()) {
-                                Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
+                }
+            }
+            if (personNames.isEmpty()) {
+                item {
                     Text(
-                        text = t("ریز حساب شخص — به ترتیب تاریخ، با تراز تجمعی:", "Person sub-ledger — by date, with running balance:"),
-                        fontSize = 10.sp,
-                        color = Color.Gray
+                        text = t("هنوز شخصي ثبت نشده است؛ نام شخص جدید را در فیلد بالا وارد کنید.", "No persons yet; type a new person name above."),
+                        fontSize = 11.sp,
+                        color = Color.Gray,
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f, fill = false)) {
-                        if (recs.isEmpty()) {
-                            item {
-                                Text(
-                                    text = t("تراکنشی برای این شخص ثبت نشده است.", "No transactions recorded for this person."),
-                                    fontSize = 11.sp,
-                                    color = Color.Gray,
-                                    modifier = Modifier.padding(vertical = 8.dp)
-                                )
+                }
+            }
+            // به‌درخواست کاربر: لیست در سه بخش — بدهکاران، بستانکاران، اعضای خانواده.
+            fun natureOfPerson(name: String): PersonNature {
+                val p = personProfiles.firstOrNull { it.fullName.equals(name, ignoreCase = true) }
+                return when (p?.nature) {
+                    PersonNature.NONE -> PersonNature.NONE
+                    PersonNature.CREDITOR -> PersonNature.CREDITOR
+                    PersonNature.DEBTOR -> PersonNature.DEBTOR
+                    else -> {
+                        val tot = personRecords[name].orEmpty().sumOf { it.amount } + (p?.openingBalance ?: 0L)
+                        if (tot > 0L) PersonNature.CREDITOR else PersonNature.DEBTOR
+                    }
+                }
+            }
+            listOf(
+                Triple(t("بدهکاران", "Debtors"), PersonNature.DEBTOR, Color(0xFFC62828)),
+                Triple(t("بستانکاران", "Creditors"), PersonNature.CREDITOR, Color(0xFF2E7D32)),
+                Triple(t("اعضای خانواده", "Family members"), PersonNature.NONE, Color(0xFF1565C0))
+            ).forEach { (secTitle, secNature, secColor) ->
+                val secNames = personNames.filter { natureOfPerson(it) == secNature }
+                if (secNames.isEmpty()) return@forEach
+                item(key = "psec-$secTitle") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                    ) {
+                        Text(secTitle, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = secColor)
+                        Text(
+                            if (isPersian) "«${secNames.size} نفر»" else "(${secNames.size})",
+                            fontSize = 9.5.sp, color = Color.Gray
+                        )
+                    }
+                }
+                items(secNames, key = { "psec-$secTitle-$it" }) { person ->
+                // پروندهٔ شخص (عنوان و ماهیت) — اگر شخص فقط از سوابق قدیمی
+                // آمده باشد، پرونده‌ای ندارد و مقادیر خالی می‌مانند.
+                val profile = personProfiles.firstOrNull {
+                    it.fullName.equals(person, ignoreCase = true)
+                }
+                val total = personSignedBalance(person, personRecords, profile)
+                val natureColor = when (profile?.nature) {
+                    PersonNature.CREDITOR -> Color(0xFF2E7D32)
+                    PersonNature.DEBTOR -> MaterialTheme.colorScheme.error
+                    else -> Color.Gray
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clickable { selectedPerson = person },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // طبق درخواست: در حالت بسته فقط عنوان (نام) شخص نشان داده می‌شود
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (profile?.isStarred == true) {
+                                Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFF9A825), modifier = Modifier.size(14.dp))
                             }
+                            SingleLineText(person, fontWeight = FontWeight.Bold, fontSize = 13.sp, scrollIfNeeded = true)
                         }
-                        val withRunning = recs.mapIndexed { i, r -> r to recs.take(i + 1).sumOf { it.amount } }
-                        items(withRunning, key = { "${it.first.date}-${it.first.amount}-${it.first.description}" }) { (rec, running) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = viewModel.formatDate(rec.date),
-                                    fontSize = 9.5.sp,
-                                    color = Color.Gray,
-                                    modifier = Modifier.width(78.dp)
-                                )
-                                Text(
-                                    text = rec.description,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "-${formatAmount(rec.amount)}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "${formatAmount(running)} $currency",
-                                    fontSize = 9.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (recs.isNotEmpty()) {
-                            item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "${formatAmount(total)} $currency",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
+                                color = natureColor
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val p = profile ?: PersonProfile.fromLegacyName(person)
+                                        personSaveFailed = false
+                                        dialogScope.launch { formState.scrollToItem(0) }
+                                        newFirstName = p.firstName
+                                        newLastName = p.lastName
+                                        newTitle = p.title
+                                        newNature = p.nature
+                                        newOpeningStr = if (p.openingBalance > 0L) formatAmount(p.openingBalance) else ""
+                                        newPriorityStr = if (p.priority > 0) p.priority.toString() else ""
+                                        newStarred = p.isStarred
+                                        editingPersonId = p.id
+                                    },
+                                    modifier = Modifier.size(26.dp)
                                 ) {
-                                    Text(
-                                        text = t("جمع کل حساب", "Account total"),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.5.sp
-                                    )
-                                    Text(
-                                        text = "${formatAmount(recs.sumOf { it.amount })} $currency",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.error
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = t("ویرایش", "Edit"),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
+                                Icon(Icons.Default.ChevronLeft, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(t("بستن", "Close")) }
+            }
+        } else {
+            val records = personRecords[currentPerson].orEmpty()
+            val profile = personProfiles.firstOrNull { it.fullName.equals(currentPerson, ignoreCase = true) }
+            val opening = profile?.openingBalance ?: 0L
+            val sign = if (profile?.nature == PersonNature.DEBTOR) -1 else 1
+            item(key = "person_summary") {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    SingleLineText(currentPerson, fontSize = 16.sp, fontWeight = FontWeight.Bold, scrollIfNeeded = true)
+                    val subtitle = listOfNotNull(
+                        profile?.title?.takeIf { it.isNotBlank() },
+                        profile?.nature?.let { nature ->
+                            if (nature == PersonNature.NONE) t("عضو خانواده", "Family member") else nature.label(isPersian)
+                        }
+                    ).joinToString(" • ")
+                    if (subtitle.isNotBlank()) Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SingleLineText(
+                        t("ماندهٔ افتتاحیه", "Opening balance") + "  " + formatAmount(opening * sign) + " " + currency,
+                        fontSize = 13.sp,
+                        scrollIfNeeded = true
+                    )
+                }
+            }
+            if (records.isEmpty()) {
+                item { Text(t("تراکنشی برای این شخص ثبت نشده است.", "No transactions recorded for this person.")) }
+            }
+            var balance = opening
+            val runningBalances = records.map { record ->
+                balance += record.amount
+                record to balance * sign
+            }
+            items(runningBalances, key = { (record, _) -> record.key }) { (record, runningBalance) ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SingleLineText(
+                                text = record.label,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                scrollIfNeeded = true
+                            )
+                            SingleLineText(viewModel.formatDate(record.date), fontSize = 11.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SingleLineText(
+                                text = formatAmount(record.amount) + " " + currency,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.sp,
+                                scrollIfNeeded = true
+                            )
+                            SingleLineText(
+                                text = t("مانده", "Balance") + "  " + formatAmount(runningBalance) + " " + currency,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                scrollIfNeeded = true
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "person_balance") {
+                SingleLineText(
+                    text = t("ماندهٔ حساب", "Account balance") + "  " +
+                        formatAmount(personSignedBalance(currentPerson, personRecords, profile)) + " " + currency,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    scrollIfNeeded = true
+                )
+            }
         }
-    )
+    }
 }

@@ -4717,31 +4717,63 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Personal Sub Account
-    fun addPersonalSubAccount(name: String, category: String, parentName: String = "", ledgerSide: String = "NONE", grandParentName: String = "") {
-        if (!authorizeDomain("personal", "ADD_SUB_ACCOUNT")) return
+    fun addPersonalSubAccount(
+        name: String,
+        category: String,
+        parentName: String = "",
+        ledgerSide: String = "NONE",
+        grandParentName: String = "",
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        if (!authorizeDomain("personal", "ADD_SUB_ACCOUNT") || name.isBlank()) {
+            onResult(false)
+            return
+        }
         viewModelScope.launch {
             val trimmedName = name.trim()
             val trimmedParent = parentName.trim()
             val trimmedGrand = grandParentName.trim()
-            // Avoid creating duplicate headings: if an identical (category|grand|parent|name)
-            // sub-account already exists, just reuse it instead of inserting a repeat.
-            val existing = repository.allSubAccounts.first()
-                .firstOrNull {
-                    !it.isDeleted &&
-                        it.category.trim() == category.trim() &&
-                        it.grandParentName.trim() == trimmedGrand &&
-                        it.parentName.trim() == trimmedParent &&
-                        it.name.trim() == trimmedName
+            val saved = try {
+                repository.inTransaction {
+                    val exists = database.personalSubAccountDao().getAllList().any {
+                        !it.isDeleted && it.category.trim() == category.trim() &&
+                            it.grandParentName.trim() == trimmedGrand &&
+                            it.parentName.trim() == trimmedParent &&
+                            it.name.trim() == trimmedName
+                    }
+                    if (!exists) {
+                        insertSubAccount(PersonalSubAccount(
+                            name = trimmedName, category = category, parentName = trimmedParent,
+                            grandParentName = trimmedGrand, ledgerSide = ledgerSide
+                        ))
+                    }
                 }
-            if (existing != null) return@launch
-            repository.insertSubAccount(PersonalSubAccount(name = trimmedName, category = category, parentName = trimmedParent, grandParentName = trimmedGrand, ledgerSide = ledgerSide))
+                true
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.e("DentalViewModel", "Saving personal sub-account failed", e)
+                false
+            }
+            onResult(saved)
         }
     }
 
-    fun updatePersonalSubAccount(sub: PersonalSubAccount) {
-        if (!authorizeDomain("personal", "UPDATE_SUB_ACCOUNT")) return
+    fun updatePersonalSubAccount(sub: PersonalSubAccount, onResult: (Boolean) -> Unit = {}) {
+        val action = if (sub.id == 0L) "ADD_SUB_ACCOUNT" else "UPDATE_SUB_ACCOUNT"
+        if (!authorizeDomain("personal", action) || sub.name.isBlank()) {
+            onResult(false)
+            return
+        }
         viewModelScope.launch {
-            repository.insertSubAccount(sub)
+            val saved = try {
+                repository.insertSubAccount(sub.copy(updatedAt = System.currentTimeMillis()))
+                true
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.e("DentalViewModel", "Updating personal sub-account failed", e)
+                false
+            }
+            onResult(saved)
         }
     }
 
@@ -4773,22 +4805,72 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * می‌شود تا انتخابگرهای قدیمی (تراکنش‌ها و SMS بانکی) همین شخص را ببینند و
      * ریز‌حساب‌های موجود از بین نروند.
      */
-    fun savePersonProfile(profile: com.example.data.PersonProfile) {
-        if (!authorizeDomain("personal", "ADD_PERSON")) return
+    fun savePersonProfile(profile: com.example.data.PersonProfile, onResult: (Boolean) -> Unit = {}) {
+        val action = if (profile.id == 0L) "ADD_PERSON" else "UPDATE_PERSON"
         val fullName = profile.fullName
-        if (fullName.isBlank()) return
-        viewModelScope.launch {
-            val all = repository.allSubAccounts.first()
-            // اگر رکوردی با همین شناسه یا همین نام هست، به‌جای ساختن رکورد تکراری
-            // همان را به‌روز می‌کنیم.
-            val existing = all.firstOrNull {
-                !it.isDeleted && it.category == com.example.data.PERSONS_CATEGORY &&
-                    (it.id == profile.id && profile.id != 0L || it.name.trim().equals(fullName, ignoreCase = true))
-            }
-            repository.insertSubAccount(profile.toSubAccount(existing))
+        if (fullName.isBlank() || !authorizeDomain("personal", action)) {
+            onResult(false)
+            return
         }
-        // نام را در فهرست قدیمی هم نگه می‌داریم تا سازگاری عقب‌رو حفظ شود
-        addPersonName(fullName)
+        viewModelScope.launch {
+            val saved = try {
+                repository.inTransaction {
+                    val people = database.personalSubAccountDao().getAllList()
+                        .filter { !it.isDeleted && it.category == com.example.data.PERSONS_CATEGORY }
+                    val byName = people.firstOrNull { it.name.trim().equals(fullName, ignoreCase = true) }
+                    val existing = if (profile.id == 0L) {
+                        byName
+                    } else {
+                        require(byName == null || byName.id == profile.id) { "Duplicate person name" }
+                        people.first { it.id == profile.id }
+                    }
+                    if (profile.id == 0L && existing != null) {
+                        require(canPerform("personal", StaffAction.EDIT)) { "Editing requires edit permission" }
+                    }
+
+                    val oldName = existing?.name?.trim()
+                    if (oldName != null && oldName != fullName) {
+                        val now = System.currentTimeMillis()
+                        val personPrefix = "حساب اشخاص: "
+                        for (expense in database.childrenExpenseDao().getAllList()) {
+                            if (!expense.isDeleted && expense.childName.trim().equals(oldName, ignoreCase = true)) {
+                                insertChildrenExpense(expense.copy(childName = fullName, updatedAt = now))
+                            }
+                        }
+                        for (transaction in database.personalTransactionDao().getAllList()) {
+                            if (!transaction.isDeleted && transaction.subAccountName.equals(personPrefix + oldName, ignoreCase = true)) {
+                                val description = if (transaction.description.endsWith(" — $oldName")) {
+                                    transaction.description.removeSuffix(" — $oldName") + " — $fullName"
+                                } else {
+                                    transaction.description
+                                }
+                                insertTransaction(transaction.copy(
+                                    subAccountName = personPrefix + fullName,
+                                    description = description,
+                                    updatedAt = now
+                                ))
+                            }
+                        }
+                    }
+                    insertSubAccount(profile.toSubAccount(existing))
+                    if (!cloudStaffSession.value) {
+                        val current = getSettingsOnce() ?: ClinicSettings()
+                        val names = current.childrenNames.split(",", "،").map(String::trim).filter(String::isNotBlank)
+                            .filterNot { oldName != null && it.equals(oldName, ignoreCase = true) }
+                        val updated = (names + fullName).distinctBy { it.lowercase() }.joinToString(",")
+                        if (updated != current.childrenNames) {
+                            insertSettings(current.copy(childrenNames = updated, updatedAt = System.currentTimeMillis()))
+                        }
+                    }
+                }
+                true
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.e("DentalViewModel", "Saving person account failed", e)
+                false
+            }
+            onResult(saved)
+        }
     }
 
     /** حذف نرم پروندهٔ شخص (ریزحساب‌های ثبت‌شده دست‌نخورده می‌مانند). */
