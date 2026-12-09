@@ -32,7 +32,7 @@ jobs:
       - name: Test, lint and build debug APK
         run: |
           set +e
-          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest lintDebug assembleDebug '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' 2>&1 | tee "$RUNNER_TEMP/gradle-ci.log"
+          bash scripts/run-android-gradle-ci.sh --no-daemon --max-workers=2 testDebugUnitTest lintDebug assembleDebug '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' 2>&1 | tee "$RUNNER_TEMP/gradle-ci.log"
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             python3 - <<'PY'

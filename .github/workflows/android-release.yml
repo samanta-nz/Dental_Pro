@@ -74,7 +74,7 @@ jobs:
       - name: Test and build signed APK
         run: |
           node supabase/functions/tests/auth-and-deletion.test.mjs
-          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest lintDebug assembleRelease -PRELEASE_APPROVED=true '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8'
+          bash scripts/run-android-gradle-ci.sh --no-daemon --max-workers=2 testDebugUnitTest lintDebug assembleRelease -PRELEASE_APPROVED=true '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8'
       - name: Verify APK and prepare release
         id: apk
         run: python3 scripts/prepare-release-artifact.py
