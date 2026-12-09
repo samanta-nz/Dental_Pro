@@ -157,16 +157,15 @@ object LegalConsentKnowledgeBase {
         patientName: String,
         patientNationalId: String,
         patientFatherName: String,
-        signerRole: String, // "خود بیمار" یا "ولی قانونی / سرپرست"
         doctorName: String,
         medicalNo: String,
         clinicName: String,
         treatmentTitle: String
     ): String {
         val doctorStr = if (doctorName.isNotBlank()) doctorName else "پزشک معالج"
-        val medicalStr = if (medicalNo.isNotBlank()) medicalNo else "ثبت‌شده در پرونده"
+        val medicalStr = medicalNo.ifBlank { "ثبت نشده" }
         val clinicStr = if (clinicName.isNotBlank()) clinicName else "کلینیک دندان‌پزشکی"
-        val pNatId = if (patientNationalId.isNotBlank()) patientNationalId else "ثبت‌شده در پرونده"
+        val pNatId = patientNationalId.ifBlank { "ثبت نشده" }
         val fatherStr = if (patientFatherName.isNotBlank()) "فرزند: $patientFatherName | " else ""
 
         val rawText = template.defaultText
@@ -179,7 +178,7 @@ object LegalConsentKnowledgeBase {
             .let { text ->
                 if (treatmentTitle.isNotBlank() && !text.contains(treatmentTitle)) {
                     "عنوان اقدام درمانی/موضوع رضایت‌نامه: $treatmentTitle\n" +
-                    "مشخصات امضاکننده: $patientName | کد ملی: $pNatId | $fatherStr سمت: $signerRole\n" +
+                    "مشخصات بیمار: $patientName | کد ملی: $pNatId | $fatherStr\n" +
                     "پزشک معالج: $doctorStr (نظام پزشکی: $medicalStr) | مرکز درمانی: $clinicStr\n\n" + text
                 } else text
             }

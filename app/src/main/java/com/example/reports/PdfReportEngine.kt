@@ -84,6 +84,15 @@ class PdfReportBuilder(
 
     fun withSignatureLines() = apply { showSignatureLines = true }
 
+    private var archivedSignature: android.graphics.Bitmap? = null
+    private var wrapTableRows = false
+
+    internal fun withWrappedTableRows() = apply { wrapTableRows = true }
+
+    internal fun withArchivedSignature(signature: android.graphics.Bitmap) = apply {
+        archivedSignature = signature
+    }
+
     // ---- قلم‌ها: همیشه از AppFonts (همان فونت کارت‌ها و UI) ----
     // نقش‌ها: Title = خانوادهٔ نمایشی (تیتر/سرستون)، Emphasized = جمع‌های برجسته،
     // Body = متن، Number = ارقامِ لاتین (مونواسپیس اگر نصب باشد).
@@ -136,9 +145,9 @@ class PdfReportBuilder(
         )
     }
 
-    fun build(context: Context, fileNamePrefix: String = "report"): File {
+    fun build(context: Context, fileNamePrefix: String = "report", forcePdf: Boolean = false): File {
         // «گزارش تصویری»: اگر پرچم فعال باشد، همان محتوا با جنریتور اصلی تصویرساز اپ ساخته می‌شود.
-        if (renderNextAsImage) return buildImage(context, fileNamePrefix)
+        if (renderNextAsImage && !forcePdf) return buildImage(context, fileNamePrefix)
         val document = PdfDocument()
         var pageNumber = 1
         var page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
@@ -173,30 +182,49 @@ class PdfReportBuilder(
         bodyParagraph?.let { text ->
             val tp = font(context, AppFonts.Role.Body, 10.5f, Color.rgb(30, 30, 30), Paint.Align.RIGHT)
             // طول از همان رشتهٔ sanitizeشده گرفته می‌شود: حذف ایموجی طول رشته را کم می‌کند.
-            val body = clean(context, text)
+            val body = if (archivedSignature != null) text else clean(context, text)
             val layout = StaticLayout.Builder.obtain(body, 0, body.length, tp, (pageWidth - margin * 2).toInt())
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setTextDirection(TextDirectionHeuristics.RTL)
                 .setLineSpacing(2f, PERSIAN_LINE_SPACING_MULT)
                 .build()
-            ensureSpace(layout.height.toFloat() + 12f)
-            canvas.save()
-            canvas.translate(margin, y)
-            layout.draw(canvas)
-            canvas.restore()
-            y += layout.height + 16f
+            var firstLine = 0
+            while (firstLine < layout.lineCount) {
+                val top = layout.getLineTop(firstLine)
+                ensureSpace((layout.getLineBottom(firstLine) - top).toFloat() + 2f)
+                val available = pageHeight - margin - 30f - y
+                var lastLine = firstLine
+                while (lastLine + 1 < layout.lineCount &&
+                    layout.getLineBottom(lastLine + 1) - top <= available
+                ) {
+                    lastLine++
+                }
+                val height = layout.getLineBottom(lastLine) - top
+                canvas.save()
+                canvas.clipRect(margin, y, pageWidth - margin, y + height)
+                canvas.translate(margin, y - top)
+                layout.draw(canvas)
+                canvas.restore()
+                y += height + 12f
+                firstLine = lastLine + 1
+                if (firstLine < layout.lineCount) finishAndStartNewPage()
+            }
         }
 
         val cols = columns
         if (cols != null) {
+            ensureSpace(40f * fontScale)
             y = drawTableHeader(context, canvas, cols, y)
-            val rowHeight = 20f * fontScale
+            val minHeight = 20f * fontScale
             for (row in rows) {
-                if (y + rowHeight > pageHeight - margin - 30f) {
+                val cells = if (wrapTableRows) createWrappedRow(context, cols, row) else emptyList()
+                val height = maxOf(minHeight, (cells.maxOfOrNull { it.height } ?: 0) + 10f)
+                if (y + height > pageHeight - margin - 30f) {
                     finishAndStartNewPage()
                     y = drawTableHeader(context, canvas, cols, y)
                 }
-                y = drawTableRow(context, canvas, cols, row, y, rowHeight)
+                y = if (wrapTableRows) drawWrappedRow(canvas, cols, cells, y, height)
+                    else drawTableRow(context, canvas, cols, row, y, minHeight)
             }
             y += 12f
         }
@@ -225,6 +253,21 @@ class PdfReportBuilder(
                 canvas.drawText(clean(context, line.value), margin, y, valuePaint)
                 y += 20f * fontScale
             }
+        }
+
+        archivedSignature?.let { signature ->
+            val w = 175f
+            val h = minOf(88f, w * signature.height / signature.width)
+            val actualWidth = h * signature.width / signature.height
+            ensureSpace(h + 22f)
+            val label = font(context, AppFonts.Role.Body, 10f, Color.BLACK, Paint.Align.RIGHT)
+            canvas.drawText(clean(context, "امضای ثبت‌شدهٔ همین سند"), pageWidth - margin, y + 10f, label)
+            val right = pageWidth - margin
+            canvas.drawBitmap(
+                signature, null, android.graphics.RectF(right - actualWidth, y + 16f, right, y + h + 16f),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+            y += h + 20f
         }
 
         if (showSignatureLines) {
@@ -291,6 +334,39 @@ class PdfReportBuilder(
         val linePaint = Paint().apply { color = Color.LTGRAY; strokeWidth = 1f }
         canvas.drawLine(margin, newY - 11f, pageWidth - margin, newY - 11f, linePaint)
         return newY
+    }
+
+    private fun createWrappedRow(context: Context, cols: List<ReportColumn>, row: List<String>): List<StaticLayout> {
+        val totalWeight = cols.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(0.001f)
+        val usableWidth = pageWidth - margin * 2
+        return cols.mapIndexed { i, col ->
+            val colWidth = usableWidth * (col.weight / totalWeight)
+            val text = clean(context, row.getOrElse(i) { "" })
+            val paint = font(context, AppFonts.Role.Body, 9f, Color.rgb(35, 35, 35), Paint.Align.LEFT)
+            StaticLayout.Builder.obtain(text, 0, text.length, paint, (colWidth - 8f).toInt().coerceAtLeast(1))
+                .setTextDirection(TextDirectionHeuristics.RTL)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .build()
+        }
+    }
+
+    private fun drawWrappedRow(
+        canvas: Canvas, cols: List<ReportColumn>, cells: List<StaticLayout>, yStart: Float, height: Float
+    ): Float {
+        val totalWeight = cols.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(0.001f)
+        val usableWidth = pageWidth - margin * 2
+        var right = pageWidth - margin
+        cells.forEachIndexed { index, cell ->
+            right -= usableWidth * cols[index].weight / totalWeight
+            canvas.save()
+            canvas.translate(right + 4f, yStart - 9f * fontScale)
+            cell.draw(canvas)
+            canvas.restore()
+        }
+        val end = yStart + height
+        val linePaint = Paint().apply { color = Color.argb(35, 0, 0, 0); strokeWidth = 0.5f }
+        canvas.drawLine(margin, end - 10f, pageWidth - margin, end - 10f, linePaint)
+        return end
     }
 
     private fun drawTableRow(context: Context, canvas: Canvas, cols: List<ReportColumn>, row: List<String>, yStart: Float, rowHeight: Float): Float {

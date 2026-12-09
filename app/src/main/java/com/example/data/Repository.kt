@@ -46,6 +46,13 @@ class DentalRepository(val database: AppDatabase, private val ownerIdProvider: (
     val allPatients: Flow<List<Patient>> = database.patientDao().getAllPatients()
     val allArchivedPatients: Flow<List<Patient>> = database.patientDao().getAllArchivedPatients()
     suspend fun insertPatient(patient: Patient): Long = database.patientDao().insertPatient(patient).also { enqueueSyncOp("patients", patient.syncId, "UPSERT") }
+
+    internal suspend fun registerPatient(patient: Patient): Pair<Long?, PatientRegistrationConflict?> =
+        database.withTransaction {
+            val conflict = database.patientDao().getAllList()
+                .registrationConflict(patient.nationalId, caseCode = patient.patientCode)
+            if (conflict == null) insertPatient(patient) to null else null to conflict
+        }
     suspend fun deletePatient(patient: Patient) = database.patientDao().deletePatient(patient).also { enqueueSyncOp("patients", patient.syncId, "DELETE") }
     suspend fun deletePatientCascading(patient: Patient): Boolean = database.withTransaction {
         val current = database.patientDao().getBySyncId(patient.syncId) ?: return@withTransaction false

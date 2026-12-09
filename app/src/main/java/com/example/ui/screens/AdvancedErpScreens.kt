@@ -8,7 +8,10 @@ import com.example.util.PersianCalendarHelper
 import com.example.util.JalaliDate
 import com.example.util.CalendarOccasion
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.example.feature.auth.StaffAction
 import androidx.compose.animation.*
 
 import androidx.compose.foundation.*
@@ -1320,7 +1323,9 @@ fun ClinicalDocumentsTab(
     isPersian: Boolean
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
-    var showConsentDialog by remember { mutableStateOf(false) }
+    var showConsentDialog by remember(patient.syncId) { mutableStateOf(false) }
+    var selectedConsentId by remember(patient.syncId) { mutableStateOf<Long?>(null) }
+    var exportingConsent by remember(patient.syncId) { mutableStateOf(false) }
     var showBeforeAfterDialog by remember { mutableStateOf(false) }
 
     var selectedScannerTemplate by remember { mutableStateOf("OPG Panoramic Scan") }
@@ -1396,7 +1401,7 @@ fun ClinicalDocumentsTab(
         viewModel.addPatientDocument(
             patientId = patient.id,
             localFilePath = pendingSignaturePhotoPath ?: "",
-            docType = "CONSENT",
+            docType = "SIGNATURE_SCAN",
             title = "عکس امضای اسکن‌شده",
             notes = ""
         )
@@ -1408,9 +1413,10 @@ fun ClinicalDocumentsTab(
     // New records use explicit document types; legacy PHOTO titles use exact known labels.
     fun isBeforeAfter(doc: DisplayDoc) = doc.docType in setOf("BEFORE_TREATMENT", "AFTER_TREATMENT") ||
         (doc.docType == "PHOTO" && doc.title in setOf("تصویر قبل از درمان", "تصویر بعد از درمان", "تصویر بالینی"))
-    val consentsList = remember(docList) { docList.filter { it.docType == "CONSENT" } }
+    val consentTypes = setOf(SignedConsentArchive.DOCUMENT_TYPE, "CONSENT", "SIGNATURE_SCAN")
+    val consentsList = remember(docList) { docList.filter { it.docType in consentTypes } }
     val beforeAfterList = remember(docList) { docList.filter { isBeforeAfter(it) } }
-    val scansList = remember(docList) { docList.filter { it.docType != "CONSENT" && !isBeforeAfter(it) } }
+    val scansList = remember(docList) { docList.filter { it.docType !in consentTypes && !isBeforeAfter(it) } }
     val coroutineScope = rememberCoroutineScope()
 
     Column(
@@ -1521,7 +1527,7 @@ fun ClinicalDocumentsTab(
                             }
 
                             Text(
-                                if (isPersian) "امضای قدیمی را نمی‌توان روی متن بازتولیدشده قرار داد. اصل سند ثبت‌شده را از فهرست زیر مشاهده کنید. بازتولید فرم امضاشده تا تکمیل بایگانی نسخه‌دار غیرفعال است."
+                                if (isPersian) "متن و امضای فرم‌های جدید در بایگانی همان سند دیده می‌شود. اسکن‌ها و ثبت‌های قدیمی بدون متن قابل تأیید، جداگانه مشخص می‌شوند."
                                 else "A previous signature cannot be placed on regenerated text. View the original stored document below. Signed regeneration is disabled until versioned archiving is complete.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1579,7 +1585,15 @@ fun ClinicalDocumentsTab(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 currentTabDocs.forEach { doc ->
-                    val isSignatureDoc = doc.docType == "CONSENT"
+                    val isSignatureDoc = doc.docType in consentTypes
+                    val archivedConsent = remember(doc) {
+                        if (doc.docType == SignedConsentArchive.DOCUMENT_TYPE) {
+                            SignedConsentArchive.decode(doc.notes)?.takeIf { archive ->
+                                archive.patientSyncId == patient.syncId &&
+                                    patientDocs.any { it.id == doc.docId && it.syncId == archive.documentId }
+                            }
+                        } else null
+                    }
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1619,7 +1633,16 @@ fun ClinicalDocumentsTab(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(text = doc.title, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     Text(text = if (doc.createdAt > 0L) viewModel.formatDate(doc.createdAt) else if (isPersian) "تاریخ ثبت نامشخص" else "Date unknown", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (doc.notes.isNotEmpty()) {
+                                    if (archivedConsent != null) {
+                                        TextButton(onClick = { selectedConsentId = doc.docId }) {
+                                            Text(if (isPersian) "مشاهدهٔ متن امضاشده" else "View signed text")
+                                        }
+                                    } else if (isSignatureDoc) {
+                                        Text(
+                                            if (isPersian) "تصویر امضا بدون متن قابل تأیید" else "Signature image without a verifiable signed text",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    } else if (doc.notes.isNotEmpty()) {
                                         Text(text = if (isPersian) "یادداشت: ${doc.notes}" else "Notes: ${doc.notes}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
@@ -1653,19 +1676,83 @@ fun ClinicalDocumentsTab(
     if (showConsentDialog) {
         DigitalConsentSignatureDialog(
             patient = patient,
+            clinicSettings = clinicSettings,
             isPersian = isPersian,
             onDismiss = { showConsentDialog = false },
-            onSaveSignature = { templateTitle, localPath ->
+            onSaveSignature = { archive, localPath ->
                 viewModel.addPatientDocument(
                     patientId = patient.id,
                     localFilePath = localPath,
-                    docType = "CONSENT",
-                    title = "امضای رضایتنامه: $templateTitle",
-                    notes = "امضا شده توسط بیمار"
+                    docType = SignedConsentArchive.DOCUMENT_TYPE,
+                    consent = archive
                 )
                 showConsentDialog = false
             }
         )
+    }
+    patientDocs.firstOrNull { it.id == selectedConsentId && it.docType == SignedConsentArchive.DOCUMENT_TYPE }?.let { doc ->
+        val archive = SignedConsentArchive.decode(doc.notes)
+        val fileId = doc.fileId ?: doc.uri
+        if (archive != null && archive.documentId == doc.syncId && archive.patientSyncId == patient.syncId) {
+            fun formatMoment(at: Long): String =
+                "${viewModel.formatDate(at)} · ${java.time.Instant.ofEpochMilli(at)}"
+            AlertDialog(
+                onDismissRequest = { selectedConsentId = null },
+                title = { Text(archive.title) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(if (isPersian) "نسخهٔ قالب: ${archive.templateVersion}" else "Template version: ${archive.templateVersion}")
+                        Text(if (isPersian) "ایجاد فرم: ${formatMoment(archive.formCreatedAt)}" else "Form created: ${formatMoment(archive.formCreatedAt)}")
+                        Text(if (isPersian) "زمان امضا: ${formatMoment(archive.signedAt)}" else "Signed: ${formatMoment(archive.signedAt)}")
+                        Text(archive.text)
+                        if (fileId.isNotBlank()) {
+                            SmartImage(
+                                fileId = fileId,
+                                modifier = Modifier.fillMaxWidth().height(100.dp).background(Color.White),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { selectedConsentId = null }) { Text(if (isPersian) "بستن" else "Close") }
+                },
+                dismissButton = {
+                    if (viewModel.canPerform("patients", StaffAction.EXPORT)) {
+                        TextButton(
+                            enabled = !exportingConsent && fileId.isNotBlank(),
+                            onClick = {
+                                if (viewModel.canPerform("patients", StaffAction.EXPORT)) {
+                                    exportingConsent = true
+                                    coroutineScope.launch {
+                                        try {
+                                            val file = withContext(Dispatchers.IO) {
+                                                val signatureFile = if (doc.fileId != null) {
+                                                    com.example.sync.SyncEngine.downloadFile(context, fileId)
+                                                } else java.io.File(fileId).takeIf { it.isFile }
+                                                require(signatureFile != null)
+                                                ReportGenerators.archivedConsent(context, archive, signatureFile)
+                                            }
+                                            if (viewModel.canPerform("patients", StaffAction.EXPORT)) sharePdf(context, file)
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (_: Exception) {
+                                            Toast.makeText(
+                                                context,
+                                                if (isPersian) "فایل امضای همین سند پیدا نشد یا خوانده نشد" else "The signature file for this document could not be verified",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        } finally {
+                                            exportingConsent = false
+                                        }
+                                    }
+                                }
+                            }
+                        ) { Text("PDF") }
+                    }
+                }
+            )
+        }
     }
     if (pendingSignaturePhotoPath != null) {
         val isUploadingSignature by viewModel.isMediaUploading.collectAsStateWithLifecycle()
@@ -7669,45 +7756,53 @@ fun SessionsArchiveScreen(
 // ==========================================
 
 @Composable
-fun DigitalConsentSignatureDialog(
+internal fun DigitalConsentSignatureDialog(
     patient: Patient,
+    clinicSettings: ClinicSettings,
     isPersian: Boolean,
     onDismiss: () -> Unit,
-    onSaveSignature: (templateName: String, base64Image: String) -> Unit
+    onSaveSignature: (archive: SignedConsentArchive, localPath: String) -> Unit
 ) {
     val context = LocalContext.current
     val legalTemplates = remember { com.example.data.LegalConsentKnowledgeBase.getTemplates() }
     var selectedTemplateId by remember { mutableStateOf(legalTemplates.first().id) }
     val currentTemplate = remember(selectedTemplateId) { com.example.data.LegalConsentKnowledgeBase.getTemplateById(selectedTemplateId) }
 
+    val formCreatedAt = remember { System.currentTimeMillis() }
+    var signerName by remember { mutableStateOf(patient.name) }
     var nationalIdInput by remember { mutableStateOf(patient.nationalId) }
     var fatherNameInput by remember { mutableStateOf(patient.fatherName) }
     var signerRole by remember { mutableStateOf("خود بیمار") }
+    val signatureNotice = "با ثبت امضای لمسی، امضاکننده متن نمایش‌داده‌شده را تأیید می‌کند. این برنامه اثر انگشت بیومتریک ثبت نمی‌کند."
 
-    val pathList = remember { mutableStateListOf<Path>() }
-    var currentPath by remember { mutableStateOf<Path?>(null) }
-    var drawTrigger by remember { mutableIntStateOf(0) }
-    var signatureBoxSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-
-    LaunchedEffect(selectedTemplateId, nationalIdInput, fatherNameInput, signerRole) {
-        pathList.clear()
-        currentPath = null
-        drawTrigger++
+    fun changeSignerRole(role: String) {
+        if (role == signerRole) return
+        val patientSigns = role == "خود بیمار"
+        signerRole = role
+        signerName = if (patientSigns) patient.name else ""
+        nationalIdInput = if (patientSigns) patient.nationalId else ""
+        fatherNameInput = if (patientSigns) patient.fatherName else ""
     }
 
-    val fullLegalText = remember(selectedTemplateId, patient.name, nationalIdInput, fatherNameInput, signerRole) {
-        com.example.data.LegalConsentKnowledgeBase.buildFinalLegalText(
+    val fullLegalText = remember(selectedTemplateId, patient, signerName, nationalIdInput, fatherNameInput, signerRole, clinicSettings) {
+        val signer = "امضاکننده: ${signerName.trim()} | سمت: $signerRole | کد ملی: ${nationalIdInput.trim()} | نام پدر: ${fatherNameInput.trim()}"
+        val subject = "بیمار: ${patient.name} | شمارهٔ پرونده: ${patient.patientCode}"
+        val body = LegalConsentKnowledgeBase.buildFinalLegalText(
             template = currentTemplate,
             patientName = patient.name,
-            patientNationalId = nationalIdInput,
-            patientFatherName = fatherNameInput,
-            signerRole = signerRole,
-            doctorName = "",
-            medicalNo = "",
-            clinicName = "",
+            patientNationalId = patient.nationalId,
+            patientFatherName = patient.fatherName,
+            doctorName = clinicSettings.doctorName,
+            medicalNo = clinicSettings.doctorLicenseNo,
+            clinicName = clinicSettings.clinicName,
             treatmentTitle = currentTemplate.title
         )
+        "${currentTemplate.title}\n${currentTemplate.legalArticles}\n$subject\n$signer\n\n$body\n\n$signatureNotice"
     }
+    val pathList = remember(fullLegalText) { mutableStateListOf<Path>() }
+    var currentPath by remember(fullLegalText) { mutableStateOf<Path?>(null) }
+    var drawTrigger by remember { mutableIntStateOf(0) }
+    var signatureBoxSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
 
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
@@ -7758,7 +7853,15 @@ fun DigitalConsentSignatureDialog(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("مشخصات قانونی امضاکننده سند:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text("مشخصات امضاکنندهٔ سند", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        OutlinedTextField(
+                            value = signerName,
+                            onValueChange = { signerName = it },
+                            label = { Text("نام و نام خانوادگی امضاکننده") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            readOnly = signerRole == "خود بیمار"
+                        )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedTextField(
                                 value = nationalIdInput,
@@ -7783,12 +7886,12 @@ fun DigitalConsentSignatureDialog(
                             Text("سمت امضاکننده:", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                             FilterChip(
                                 selected = signerRole == "خود بیمار",
-                                onClick = { signerRole = "خود بیمار" },
+                                onClick = { changeSignerRole("خود بیمار") },
                                 label = { Text("خود بیمار", fontSize = 10.sp) }
                             )
                             FilterChip(
                                 selected = signerRole == "ولی قانونی / سرپرست",
-                                onClick = { signerRole = "ولی قانونی / سرپرست" },
+                                onClick = { changeSignerRole("ولی قانونی / سرپرست") },
                                 label = { Text("ولی قانونی / سرپرست", fontSize = 10.sp) }
                             )
                         }
@@ -7836,23 +7939,14 @@ fun DigitalConsentSignatureDialog(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(text = "📜 متن قانونی و برائت‌نامه (ثبت الکترونیکی):", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Text(text = currentTemplate.legalArticles, fontSize = 9.sp, color = Color.Gray)
-                        }
+                        Text("متن رضایت‌نامه", style = MaterialTheme.typography.titleSmall)
                         Text(
                             text = fullLegalText,
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             lineHeight = 15.sp
                         )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = Color.LightGray)
-                        Text(
-                            text = "با ثبت امضای لمسی، امضاکننده متن نمایش‌داده‌شده را تأیید می‌کند. این برنامه اثر انگشت بیومتریک ثبت نمی‌کند.",
-                            fontSize = 9.5.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
+
                     }
                 }
 
@@ -7874,7 +7968,7 @@ fun DigitalConsentSignatureDialog(
                         .background(Color.White)
                         .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                         .onSizeChanged { signatureBoxSizePx = it }
-                        .pointerInput(Unit) {
+                        .pointerInput(fullLegalText) {
                             detectDragGestures(
                                 onDragStart = { offset ->
                                     val newP = Path().apply { moveTo(offset.x, offset.y) }
@@ -7989,17 +8083,33 @@ fun DigitalConsentSignatureDialog(
                                 format = android.graphics.Bitmap.CompressFormat.PNG,
                                 quality = 100
                             )
-                            val legalTitleStr = "${currentTemplate.title} | کد ملی: $nationalIdInput | سمت: $signerRole"
-                            onSaveSignature(legalTitleStr, path)
+                            val signedAt = System.currentTimeMillis()
+                            val archive = SignedConsentArchive(
+                                documentId = java.util.UUID.randomUUID().toString(),
+                                patientSyncId = patient.syncId,
+                                patientName = patient.name,
+                                templateId = currentTemplate.id,
+                                templateVersion = SignedConsentArchive.TEMPLATE_VERSION,
+                                title = currentTemplate.title,
+                                text = fullLegalText,
+                                signerName = signerName.trim(),
+                                signerNationalId = nationalIdInput.trim(),
+                                signerFatherName = fatherNameInput.trim(),
+                                signerRole = signerRole,
+                                formCreatedAt = formCreatedAt,
+                                signedAt = signedAt,
+                                signatureSha256 = com.example.util.StorageCategory.contentHash(java.io.File(path))
+                            )
+                            onSaveSignature(archive, path)
                         },
-                        enabled = pathList.isNotEmpty(),
+                        enabled = pathList.isNotEmpty() && signerName.isNotBlank(),
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (isPersian) "ثبت رسمی و ذخیره سند حقوقی" else "Save Legal Consent")
+                        Text(if (isPersian) "ثبت رضایت‌نامه" else "Save Consent")
                     }
                 }
             }

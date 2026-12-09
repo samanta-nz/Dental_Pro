@@ -593,51 +593,46 @@ fun PatientSendActionsRow(
     val bg = neonPalette.background.toArgb()
     val currency = viewModel.label("currency")
 
+    val statementScope = rememberCoroutineScope()
+    var generatingStatement by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<String?>(null) } // "statement" or "plan"
 
     fun hasUsablePhone() = patient.phone.isNotBlank() && patient.phone != "ثبت نشده"
 
     fun sendStatementViaMessenger(messenger: String) {
-        val billedTreatments = treatments.filter { !it.isDeleted && it.status == "COMPLETED" }
-        val totalCost = billedTreatments.sumOf { it.billedCost }
-        val totalPaid = payments.postedTotal()
-        val balance = totalCost - totalPaid
+        if (generatingStatement || !viewModel.canPerform("patients", StaffAction.EXPORT)) return
+        val totals = PatientAccountTotals.from(treatments, payments)
+        val balance = totals.balance
         
         if (messenger == "واتساپ") {
-            val ordered = billedTreatments.sortedByDescending { it.date }
-            val items = ordered.take(12).map {
-                SummaryLineItem(it.title, viewModel.formatDate(it.date), "${formatAmount(it.billedCost)} $currency")
-            }.toMutableList()
-            if (ordered.size > 12) {
-                val remaining = ordered.drop(12)
-                items.add(SummaryLineItem(
-                    if (isPersian) "${remaining.size} خدمت دیگر (جمع)" else "${remaining.size} additional services (subtotal)",
-                    if (isPersian) "ریز کامل در پرونده" else "Full details in record",
-                    "${formatAmount(remaining.sumOf { it.billedCost })} $currency"
-                ))
+            generatingStatement = true
+            statementScope.launch {
+                try {
+                    val file = withContext(Dispatchers.IO) {
+                        ReportGenerators.patientStatement(
+                            context, settings.clinicName, settings.doctorName, accent, currency,
+                            patient.name, treatments, payments, viewModel::formatDate, ::formatAmount
+                        )
+                    }
+                    if (viewModel.canPerform("patients", StaffAction.EXPORT)) {
+                        sharePdfToWhatsApp(context, file, patient.phone)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    android.widget.Toast.makeText(
+                        context,
+                        if (isPersian) "ساخت صورت‌حساب انجام نشد" else "Could not create statement",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                } finally {
+                    generatingStatement = false
+                }
             }
-            val footer = listOf(
-                (if (isPersian) "جمع هزینه درمان‌ها" else "Total treatment cost") to "${formatAmount(totalCost)} $currency",
-                (if (isPersian) "جمع پرداختی‌ها" else "Total paid") to "${formatAmount(totalPaid)} $currency",
-                (if (balance > 0) (if (isPersian) "مانده بدهی" else "Balance due") else (if (isPersian) "مانده بستانکاری" else "Credit balance")) to "${formatAmount(kotlin.math.abs(balance))} $currency"
-            )
-            val file = buildSummaryImage(
-                context = context,
-                cardTitle = if (isPersian) "صورت‌حساب بیمار" else "Patient Statement",
-                clinicName = settings.clinicName,
-                doctorName = settings.doctorName,
-                patientName = patient.name,
-                items = items,
-                footerLines = footer,
-                themeSpec = viewModel.currentExportTheme(),
-                fileNamePrefix = "statement",
-                gender = patient.gender
-            )
-            shareImageToWhatsApp(context, file, patient.phone)
         } else {
             val text = buildStatementSmsText(
                 settings.clinicName, patient.name, currency,
-                formatAmount(totalCost), formatAmount(totalPaid), formatAmount(kotlin.math.abs(balance)), balance > 0,
+                formatAmount(totals.billed), formatAmount(totals.posted), formatAmount(kotlin.math.abs(balance)), balance > 0,
                 gender = patient.gender
             )
             com.example.ui.screens.openMessengerChat(context, patient.phone, text, messenger)
@@ -645,6 +640,7 @@ fun PatientSendActionsRow(
     }
 
     fun sendTreatmentPlanViaMessenger(messenger: String) {
+        if (!viewModel.canPerform("patients", StaffAction.EXPORT)) return
         val planned = treatments.filter { !it.isDeleted && it.status == "PLANNED" }
         val totalPrice = planned.sumOf { it.netCost }
         if (messenger == "واتساپ") {
@@ -674,6 +670,7 @@ fun PatientSendActionsRow(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
             onClick = { pendingAction = "statement" },
+            enabled = !generatingStatement && viewModel.canPerform("patients", StaffAction.EXPORT),
             modifier = Modifier.weight(1f),
             shape = RoundedCornerShape(10.dp)
         ) {
@@ -683,6 +680,7 @@ fun PatientSendActionsRow(
         }
         OutlinedButton(
             onClick = { pendingAction = "plan" },
+            enabled = viewModel.canPerform("patients", StaffAction.EXPORT),
             modifier = Modifier.weight(1f),
             shape = RoundedCornerShape(10.dp)
         ) {

@@ -35,6 +35,22 @@ val PersonalTransaction.postedDelta: Long
 val Treatment.billedCost: Long
     get() = if (!isDeleted && status == "COMPLETED") netCost else 0L
 
+internal data class PatientAccountTotals(val gross: Long, val billed: Long, val posted: Long) {
+    val discount: Long get() = Math.subtractExact(gross, billed)
+    val balance: Long get() = Math.subtractExact(billed, posted)
+
+    companion object {
+        fun from(treatments: List<Treatment>, payments: List<Payment>): PatientAccountTotals {
+            val completed = treatments.filter { it.status == "COMPLETED" && !it.isDeleted }
+            val gross = completed.fold(0L) { total, treatment ->
+                Math.addExact(total, treatment.cost.coerceAtLeast(0L))
+            }
+            val billed = completed.fold(0L) { total, treatment -> Math.addExact(total, treatment.billedCost) }
+            return PatientAccountTotals(gross, billed, payments.postedTotal())
+        }
+    }
+}
+
 val Payment.receiptDate: Long
     get() = if (type == "CHEQUE") settledAt ?: transferDate ?: date else date
 

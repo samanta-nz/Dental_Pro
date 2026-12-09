@@ -1979,10 +1979,10 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         if (!checkGuestLimit(patients.value.size)) return
         if (!authorizeDomain("patients", "ADD_PATIENT")) return
         viewModelScope.launch(Dispatchers.IO) {
-            val code = "P-" + (10000 + (System.currentTimeMillis() % 90000))
+            val syncId = java.util.UUID.randomUUID().toString()
             val uploadedPhotoFileId = uploadLocalFileOrNull(photoLocalFilePath, com.example.util.StorageCategory.PATIENTS)
             val effectivePhotoId = uploadedPhotoFileId ?: photoLocalFilePath
-            val id = repository.insertPatient(Patient(patientCode = code,
+            val id = repository.insertPatient(Patient(syncId = syncId, patientCode = "P-$syncId",
                     name = name, phone = phone, note = note,
                     photoFileId = effectivePhotoId,
                     photoLocalPath = photoLocalFilePath))
@@ -1993,7 +1993,7 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
 
     
     // Add Patient Full Detail (with Gender, Medical Alerts, Self-Declaration Form, Age & BirthDate)
-    fun addPatientFull(
+    internal fun addPatientFull(
         name: String,
         phone: String = "",
         email: String = "",
@@ -2013,44 +2013,65 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
         assistantIds: String = "",
         fatherName: String = "",
         nationalId: String = "",
-        signatureLocalFilePath: String? = null
+        signatureLocalFilePath: String? = null,
+        onSaved: () -> Unit,
+        onFailure: (PatientRegistrationConflict?) -> Unit
     ) {
-        if (!checkGuestLimit(patients.value.size)) return
-        if (!authorizeDomain("patients", "ADD_PATIENT")) return
+        if (!checkGuestLimit(patients.value.size) || !authorizeDomain("patients", "ADD_PATIENT")) {
+            onFailure(null)
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            val code = if (patientCode.isNotBlank()) patientCode else "P-" + (10000 + (System.currentTimeMillis() % 90000))
+            val syncId = java.util.UUID.randomUUID().toString()
+            val code = patientCode.trim().ifBlank { "P-$syncId" }
             val uploadedPhotoFileId = uploadLocalFileOrNull(photoLocalFilePath, com.example.util.StorageCategory.PATIENTS)
             val effectivePhotoId = uploadedPhotoFileId ?: photoLocalFilePath
             val uploadedSigFileId = uploadLocalFileOrNull(signatureLocalFilePath, com.example.util.StorageCategory.PATIENTS)
             val effectiveSigId = uploadedSigFileId ?: signatureLocalFilePath
-            val id = repository.insertPatient(
-                Patient(
-                    patientCode = code,
-                    referrer = referrer,
-                    name = name,
-                    phone = phone,
-                    email = email,
-                    address = address,
-                    medicalHistory = medicalHistory,
-                    note = note,
-                    photoFileId = effectivePhotoId,
-                    photoLocalPath = photoLocalFilePath,
-                    documentUris = documentUris,
-                    gender = gender,
-                    medicalAlerts = medicalAlerts,
-                    selfDeclarationJson = selfDeclarationJson,
-                    age = age,
-                    birthDate = birthDate,
-                    preferredMessenger = preferredMessenger,
-                    assistantIds = assistantIds,
-                    fatherName = fatherName,
-                    nationalId = nationalId,
-                    // «صادره از» همیشه از روی خود کد ملی مشتق می‌شود تا هرگز با آن ناسازگار نشود
-                    issuancePlace = com.example.util.NationalIdCityLookup.cityOfValid(nationalId).orEmpty(),
-                    signatureFileId = effectiveSigId
+            val registration = try {
+                repository.registerPatient(
+                    Patient(
+                        syncId = syncId,
+                        patientCode = code,
+                        referrer = referrer,
+                        name = name,
+                        phone = phone,
+                        email = email,
+                        address = address,
+                        medicalHistory = medicalHistory,
+                        note = note,
+                        photoFileId = effectivePhotoId,
+                        photoLocalPath = photoLocalFilePath,
+                        documentUris = documentUris,
+                        gender = gender,
+                        medicalAlerts = medicalAlerts,
+                        selfDeclarationJson = selfDeclarationJson,
+                        age = age,
+                        birthDate = birthDate,
+                        preferredMessenger = preferredMessenger,
+                        assistantIds = assistantIds,
+                        fatherName = fatherName,
+                        nationalId = nationalId,
+                        // «صادره از» همیشه از روی خود کد ملی مشتق می‌شود تا هرگز با آن ناسازگار نشود
+                        issuancePlace = com.example.util.NationalIdCityLookup.cityOfValid(nationalId).orEmpty(),
+                        signatureFileId = effectiveSigId
+                    )
                 )
-            )
-            selectedPatientId.value = id
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { onFailure(null) }
+                return@launch
+            }
+            val (id, conflict) = registration
+            withContext(Dispatchers.Main) {
+                if (id == null) {
+                    onFailure(conflict)
+                } else {
+                    selectedPatientId.value = id
+                    onSaved()
+                }
+            }
         }
     }
 
@@ -2870,7 +2891,15 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
      * it no longer relies on the background SyncEngine.pushPending() to eventually pick up a
      * bare local path.
      */
-    fun addPatientDocument(patientId: Long, localFilePath: String, docType: String, title: String = "", notes: String = "") {
+    internal fun addPatientDocument(
+        patientId: Long,
+        localFilePath: String,
+        docType: String,
+        title: String = "",
+        notes: String = "",
+        consent: SignedConsentArchive? = null
+    ) {
+        require((docType == SignedConsentArchive.DOCUMENT_TYPE) == (consent != null))
         if (!authorizeDomain("patients", "ADD_PATIENT_DOCUMENT")) return
         viewModelScope.launch(Dispatchers.IO) {
             val file = File(localFilePath)
@@ -2878,6 +2907,11 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
             isMediaUploading.value = true
             try {
                 val patientSyncId = patients.value.find { it.id == patientId }?.syncId ?: ""
+                if (consent != null && (
+                    consent.patientSyncId != patientSyncId ||
+                        consent.signatureSha256 != com.example.util.StorageCategory.contentHash(file)
+                    )
+                ) return@launch
                 val uploadedFileId = uploadLocalFileOrNull(localFilePath, com.example.util.StorageCategory.PATIENTS)
                 repository.insertPatientDocument(
                     PatientDocument(
@@ -2889,8 +2923,9 @@ class DentalViewModel(application: Application) : AndroidViewModel(application) 
                         // filesDir/images/<fileId> نگه می‌دارد که fetchSignatureBase64/SmartImage از آن می‌خوانند.
                         localCachePath = null,
                         docType = docType,
-                        title = title,
-                        notes = notes
+                        title = consent?.title ?: title,
+                        notes = consent?.encode() ?: notes,
+                        syncId = consent?.documentId ?: java.util.UUID.randomUUID().toString()
                     )
                 )
                 if (uploadedFileId != null) {

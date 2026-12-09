@@ -21,19 +21,45 @@ data class VendorReportRow(
 
 object ReportGenerators {
 
+    internal fun archivedConsent(
+        context: Context,
+        archive: SignedConsentArchive,
+        signatureFile: File
+    ): File {
+        require(com.example.util.StorageCategory.contentHash(signatureFile) == archive.signatureSha256)
+        val signature = requireNotNull(android.graphics.BitmapFactory.decodeFile(signatureFile.path))
+        return try {
+            val header = listOf(
+                "شناسهٔ سند: ${archive.documentId}",
+                "قالب و نسخه: ${archive.templateId} / ${archive.templateVersion}",
+                "زمان ایجاد فرم (UTC): ${java.time.Instant.ofEpochMilli(archive.formCreatedAt)}",
+                "زمان ثبت امضا (UTC): ${java.time.Instant.ofEpochMilli(archive.signedAt)}",
+                "زمان تهیهٔ خروجی (UTC): ${java.time.Instant.now()}"
+            ).joinToString("\n")
+            PdfReportBuilder("", "", "رضایت‌نامهٔ بایگانی‌شده", null, Color.BLACK)
+                .withParagraph("$header\n\n${archive.text}")
+                .withArchivedSignature(signature)
+                .build(context, "signed_consent", forcePdf = true)
+        } finally {
+            signature.recycle()
+        }
+    }
+
     // #20 — Single-treatment invoice / receipt
     fun treatmentInvoice(
         context: Context, clinicName: String, doctorName: String, accent: Int, currency: String,
         patientName: String, treatment: Treatment, dateFmt: (Long) -> String, amountFmt: (Long) -> String
     ): File {
-        val net = treatment.netCost
-        return PdfReportBuilder(clinicName, doctorName, "فاکتور / رسید درمان", "بیمار: $patientName", accent)
+        val isBilled = !treatment.isDeleted && treatment.status == "COMPLETED"
+        val net = if (isBilled) treatment.billedCost else treatment.netCost
+        val title = if (isBilled) "فاکتور درمان" else "برآورد هزینه درمان"
+        return PdfReportBuilder(clinicName, doctorName, title, "بیمار: $patientName", accent)
             .withTable(
                 listOf(ReportColumn("شرح خدمت", 3f), ReportColumn("تاریخ", 1.3f), ReportColumn("مبلغ", 1.3f)),
                 listOf(listOf(treatment.title, dateFmt(treatment.date), "${amountFmt(treatment.cost)} $currency"))
             )
             .apply { if (treatment.discount > 0) withSummaryLine("تخفیف", "${amountFmt(treatment.discount)} $currency") }
-            .withSummaryLine("مبلغ قابل پرداخت", "${amountFmt(net)} $currency", emphasize = true)
+            .withSummaryLine(if (isBilled) "مبلغ قابل پرداخت" else "مبلغ برآورد", "${amountFmt(net)} $currency", emphasize = true)
             .withSignatureLines()
             .build(context, "invoice")
     }
@@ -44,23 +70,39 @@ object ReportGenerators {
         patientName: String, treatments: List<Treatment>, payments: List<Payment>,
         dateFmt: (Long) -> String, amountFmt: (Long) -> String
     ): File {
-        val totalCost = treatments.sumOf { it.billedCost }
-        val totalPaid = payments.postedTotal()
-        val balance = totalCost - totalPaid
+        val totals = PatientAccountTotals.from(treatments, payments)
+        val balance = totals.balance
         val rows = mutableListOf<List<String>>()
-        treatments.sortedBy { it.date }.forEach {
-            rows.add(listOf((if (it.status == "COMPLETED") "درمان: " else "برآورد: ") + it.title, dateFmt(it.date), "${amountFmt(it.netCost)} $currency"))
+        treatments.filterNot(Treatment::isDeleted).sortedBy(Treatment::date).forEach {
+            val label = when (it.status) {
+                "COMPLETED" -> "درمان"
+                "CANCELLED" -> "درمان لغوشده"
+                else -> "برآورد"
+            }
+            val discount = it.cost.coerceAtLeast(0L) - it.netCost
+            val note = if (discount > 0) " (تخفیف ${amountFmt(discount)})" else ""
+            rows.add(listOf("$label: ${it.title}$note", dateFmt(it.date), "${amountFmt(it.netCost)} $currency"))
         }
-        payments.sortedBy { it.date }.forEach {
-            rows.add(listOf("پرداخت (${paymentTypeLabel(it.type)})", dateFmt(it.date), "-${amountFmt(it.amount)} $currency"))
+        payments.filterNot(Payment::isDeleted).sortedBy { if (it.isEffectivelyPaid) it.receiptDate else it.date }.forEach {
+            val status = when {
+                it.type == "CHEQUE" -> chequeStatusLabel(it.chequeStatus)
+                else -> paymentTypeLabel(it.type)
+            }
+            val date = if (it.isEffectivelyPaid) it.receiptDate else it.date
+            val sign = if (it.isEffectivelyPaid) "−" else ""
+            val label = if (it.isEffectivelyPaid) "پرداخت ثبت‌شده" else "چک بدون اثر بر مانده"
+            rows.add(listOf("$label ($status)", dateFmt(date), "$sign${amountFmt(it.amount)} $currency"))
         }
         return PdfReportBuilder(clinicName, doctorName, "صورت‌حساب کامل بیمار", "بیمار: $patientName", accent)
             .withTable(listOf(ReportColumn("شرح", 3f), ReportColumn("تاریخ", 1.3f), ReportColumn("مبلغ", 1.3f)), rows)
-            .withSummaryLine("جمع هزینه درمان‌ها", "${amountFmt(totalCost)} $currency")
-            .withSummaryLine("جمع پرداختی‌ها", "${amountFmt(totalPaid)} $currency")
+            .withWrappedTableRows()
+            .withSummaryLine("جمع درمان انجام‌شده پیش از تخفیف", "${amountFmt(totals.gross)} $currency")
+            .withSummaryLine("جمع تخفیف", "${amountFmt(totals.discount)} $currency")
+            .withSummaryLine("جمع خالص درمان انجام‌شده", "${amountFmt(totals.billed)} $currency")
+            .withSummaryLine("جمع پرداخت ثبت‌شده", "${amountFmt(totals.posted)} $currency")
             .withSummaryLine(if (balance > 0) "مانده بدهی" else if (balance < 0) "مانده بستانکاری" else "تسویه", "${amountFmt(kotlin.math.abs(balance))} $currency", emphasize = true)
             .withSignatureLines()
-            .build(context, "statement")
+            .build(context, "statement", forcePdf = true)
     }
 
     // #22 — Treatment plan proposal with pricing
@@ -123,8 +165,8 @@ object ReportGenerators {
         return PdfReportBuilder(clinicName, doctorName, "گزارش درآمد دوره‌ای", periodLabel, accent)
             .withTable(
                 listOf(ReportColumn("بیمار", 2f), ReportColumn("نوع پرداخت", 1.2f), ReportColumn("تاریخ", 1.3f), ReportColumn("مبلغ", 1.3f)),
-                payments.sortedBy { it.date }.map {
-                    listOf(patientNameOf(it.patientId), paymentTypeLabel(it.type), dateFmt(it.date), "${amountFmt(it.amount)} $currency")
+                payments.filter(Payment::isEffectivelyPaid).sortedBy(Payment::receiptDate).map {
+                    listOf(patientNameOf(it.patientId), paymentTypeLabel(it.type), dateFmt(it.receiptDate), "${amountFmt(it.amount)} $currency")
                 }
             )
             .withSummaryLine("جمع کل درآمد دوره", "${amountFmt(total)} $currency", emphasize = true)

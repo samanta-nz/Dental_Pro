@@ -201,6 +201,11 @@ class SyncEngine(
                                     }
                                 }
                             }
+                            if (record.docType == com.example.data.SignedConsentArchive.DOCUMENT_TYPE) {
+                                check(!toUpload.fileId.isNullOrBlank()) {
+                                    "Signed consent is waiting for its signature file"
+                                }
+                            }
                             val mutableData = com.example.util.EntityMapper.toMap(toUpload).toMutableMap()
                             upsertRemoteDocument(Supabase.TABLE_PATIENT_DOCUMENTS, record.syncId, mutableData)
                         }

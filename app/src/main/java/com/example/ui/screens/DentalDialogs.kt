@@ -563,7 +563,9 @@ fun AddPatientDialog(
     ) -> Unit,
     allStaff: List<StaffMember> = emptyList(),
     isPersian: Boolean = true,
-    initialPatient: Patient? = null
+    initialPatient: Patient? = null,
+    isSubmitting: Boolean = false,
+    registrationNotice: String? = null
 ) {
     val initialAddrParts = initialPatient?.address?.split(" - ", limit = 3) ?: emptyList()
     var name by remember { mutableStateOf(initialPatient?.name ?: "") }
@@ -1012,51 +1014,56 @@ fun AddPatientDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    attemptSaved = true
-                    if (name.isNotBlank() && com.example.util.IranMobile.isCompleteLocal(phoneDigits) && isNationalIdValid) {
-                        val fullAddress = listOfNotNull(
-                            selectedProvince.takeIf { it.isNotBlank() },
-                            selectedCity.takeIf { it.isNotBlank() },
-                            streetAddress.takeIf { it.isNotBlank() }
-                        ).joinToString(" - ")
+            Column {
+                if (registrationNotice != null) {
+                    Text(registrationNotice, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 8.dp))
+                }
+                Button(
+                    onClick = {
+                        attemptSaved = true
+                        if (name.isNotBlank() && com.example.util.IranMobile.isCompleteLocal(phoneDigits) && isNationalIdValid) {
+                            val fullAddress = listOfNotNull(
+                                selectedProvince.takeIf { it.isNotBlank() },
+                                selectedCity.takeIf { it.isNotBlank() },
+                                streetAddress.takeIf { it.isNotBlank() }
+                            ).joinToString(" - ")
 
-                        val alertsString = selectedAlerts.joinToString("، ")
-                        val medicationsString = selectedMedications.joinToString("، ")
-                        val age = if (birthDate.isBlank()) {
-                            val entered = com.example.util.SmsNormalizer.toEnglishDigits(ageStr.trim())
-                            (if (entered.isBlank()) 0 else entered.toIntOrNull()?.takeIf { it in 0..120 })
-                        } else calculateJalaliAge(birthDate)
-                        if (age == null) return@Button
-                        val assistIds = joinAssistantSyncIds(selectedAssistantSyncIds)
+                            val alertsString = selectedAlerts.joinToString("، ")
+                            val medicationsString = selectedMedications.joinToString("، ")
+                            val age = if (birthDate.isBlank()) {
+                                val entered = com.example.util.SmsNormalizer.toEnglishDigits(ageStr.trim())
+                                (if (entered.isBlank()) 0 else entered.toIntOrNull()?.takeIf { it in 0..120 })
+                            } else calculateJalaliAge(birthDate)
+                            if (age == null) return@Button
+                            val assistIds = joinAssistantSyncIds(selectedAssistantSyncIds)
 
-                        onConfirm(
-                            name.trim(),
-                            // همیشه به شکل «+989xxxxxxxxx» ذخیره می‌شود
-                            com.example.util.IranMobile.toStored(phoneDigits),
-                            fullAddress,
-                            note.trim(),
-                            gender,
-                            alertsString,
-                            "",
-                            age,
-                            birthDate.trim(),
-                            preferredMessenger,
-                            referrer.trim(),
-                            assistIds,
-                            fatherName.trim(),
-                            nationalId.trim(),
-                            signatureFilePath,
-                            medicationsString
-                        )
-                    }
-                },
-                enabled = name.isNotBlank() && com.example.util.IranMobile.isCompleteLocal(phoneDigits) && isNationalIdValid
-            ) {
-                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(t("ثبت و تشکیل پرونده", "Register Patient"), fontWeight = FontWeight.Bold)
+                            onConfirm(
+                                name.trim(),
+                                // همیشه به شکل «+989xxxxxxxxx» ذخیره می‌شود
+                                com.example.util.IranMobile.toStored(phoneDigits),
+                                fullAddress,
+                                note.trim(),
+                                gender,
+                                alertsString,
+                                "",
+                                age,
+                                birthDate.trim(),
+                                preferredMessenger,
+                                referrer.trim(),
+                                assistIds,
+                                fatherName.trim(),
+                                nationalId.trim(),
+                                signatureFilePath,
+                                medicationsString
+                            )
+                        }
+                    },
+                    enabled = !isSubmitting && name.isNotBlank() && com.example.util.IranMobile.isCompleteLocal(phoneDigits) && isNationalIdValid
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(t("ثبت و تشکیل پرونده", "Register Patient"), fontWeight = FontWeight.Bold)
+                }
             }
         },
         dismissButton = {
@@ -1090,11 +1097,35 @@ fun AddPatientDialog(
     val isPersian = viewModel.isPersian.collectAsStateWithLifecycle().value
     val allStaff by viewModel.allStaffMembers.collectAsStateWithLifecycle()
 
+    val existingPatients by viewModel.patients.collectAsStateWithLifecycle()
+    var acknowledgedPhone by remember { mutableStateOf<String?>(null) }
+    var registrationNotice by remember { mutableStateOf<String?>(null) }
+    var submitting by remember { mutableStateOf(false) }
+    fun t(fa: String, en: String) = if (isPersian) fa else en
+
     AddPatientDialog(
         onDismiss = onDismiss,
         allStaff = allStaff,
         isPersian = isPersian,
-        onConfirm = { name, phone, address, note, gender, medicalAlerts, selfDeclarationJson, age, birthDate, preferredMessenger, referrer, assistantIds, fatherName, nationalId, signatureFilePath, medicalHistory ->
+        isSubmitting = submitting,
+        registrationNotice = registrationNotice,
+        onConfirm = confirm@{ name, phone, address, note, gender, medicalAlerts, selfDeclarationJson, age, birthDate, preferredMessenger, referrer, assistantIds, fatherName, nationalId, signatureFilePath, medicalHistory ->
+            when (existingPatients.registrationConflict(nationalId, phone)) {
+                PatientRegistrationConflict.NATIONAL_ID -> {
+                    registrationNotice = t("این کد ملی قبلاً ثبت شده است. پرونده‌های فعال و بایگانی را جست‌وجو کنید.", "This national ID already exists. Search active and archived records.")
+                    return@confirm
+                }
+                PatientRegistrationConflict.SHARED_PHONE -> {
+                    if (acknowledgedPhone != phone) {
+                        acknowledgedPhone = phone
+                        registrationNotice = t("این شماره در پروندهٔ دیگری ثبت شده است. برای شمارهٔ مشترک، دوباره ثبت را بزنید.", "This phone is used by another record. Tap Register again to use a shared number.")
+                        return@confirm
+                    }
+                }
+                else -> Unit
+            }
+            submitting = true
+            registrationNotice = null
             viewModel.addPatientFull(
                 name = name,
                 phone = phone,
@@ -1111,9 +1142,17 @@ fun AddPatientDialog(
                 assistantIds = assistantIds,
                 fatherName = fatherName,
                 nationalId = nationalId,
-                signatureLocalFilePath = signatureFilePath
+                signatureLocalFilePath = signatureFilePath,
+                onSaved = onDismiss,
+                onFailure = { conflict ->
+                    submitting = false
+                    registrationNotice = when (conflict) {
+                        PatientRegistrationConflict.NATIONAL_ID -> t("این کد ملی قبلاً ثبت شده است.", "This national ID already exists.")
+                        PatientRegistrationConflict.CASE_CODE -> t("این شمارهٔ پرونده قبلاً ثبت شده است.", "This case number already exists.")
+                        else -> t("ثبت بیمار انجام نشد.", "Could not register the patient.")
+                    }
+                }
             )
-            onDismiss()
         }
     )
 }
